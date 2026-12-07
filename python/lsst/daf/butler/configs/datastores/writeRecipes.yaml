@@ -38,7 +38,7 @@ lsst.obs.base.formatters.fitsExposure.FitsMaskFormatter:
 lsst.obs.base.formatters.fitsExposure.FitsMaskedImageFormatter:
   <<: *StandardFitsImageFormatterBase
 
-lsst.images.formatters.GenericFormatter:
+lsst.images.formatters.GenericFormatter: &GenericFormatterRecipes
   lossy16:
     image:
       algorithm: RICE_1
@@ -52,3 +52,8 @@ lsst.images.formatters.GenericFormatter:
       quantization:
         dither: SUBTRACTIVE_DITHER_2
         level: 16.0
+
+# Recipes are looked up by the name a formatter is configured with.  The
+# formatter above is a subclass of this one and writes the same files.
+tadpl.formatters.GenericFormatter:
+  <<: *GenericFormatterRecipes
