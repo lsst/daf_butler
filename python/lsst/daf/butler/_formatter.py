@@ -114,7 +114,7 @@ class FormatterV2:
     efficient (since it allows the possibility for a subset of the data file to
     be accessed remotely when parameters or components are specified) but it
     will not update the local cache. If the entire contents of the remote file
-    are being accessed (no component or parameters defined) and the dataset
+    are being accessed (as determined by `is_partial_read`) and the dataset
     would be cached, `read_from_uri` will be called with a local file. If the
     file is remote and the parameters that have been included are known to be
     more efficiently handled with a local file, the `read_from_uri` method can
@@ -354,6 +354,28 @@ class FormatterV2:
             cache_manager = DatastoreDisabledCacheManager(None, None)
         return cache_manager
 
+    def is_partial_read(self, component: str | None = None) -> bool:
+        """Return whether this request reads only part of the artifact.
+
+        Parameters
+        ----------
+        component : `str`, optional
+            Component requested by the caller.
+
+        Returns
+        -------
+        partial : `bool`
+            If true, try the URI or stream reader before downloading the
+            artifact to populate the cache.
+
+        Notes
+        -----
+        By default, requests with a component or read parameters are considered
+        partial. Override this method when, for example, a standalone dataset
+        occupies only part of a shared artifact.
+        """
+        return component is not None or bool(self.file_descriptor.parameters)
+
     def read(
         self,
         component: str | None = None,
@@ -396,9 +418,9 @@ class FormatterV2:
         * `read_from_uri` (but with a local file)
 
         Any of these methods can return `NotImplemented` if there is a desire
-        to skip to the next one in the list. If a dataset is being requested
-        with no component, no parameters, and it should also be added to the
-        local cache, the first two calls will be skipped (unless
+        to skip to the next one in the list. If `is_partial_read` returns
+        false and the artifact should be added to the local cache, the
+        first two calls will be skipped (unless
         `read_from_stream` is the only implemented read method) such that a
         local file will be used.
 
@@ -477,16 +499,9 @@ class FormatterV2:
                 f"Formatter {self.name()} could not read the file at {uri} using any method."
             )
 
-        # If the there are no parameters, no component request, and
-        # the file should be cached, it is better to defer the read_from_uri
-        # to use the local file and populate the cache.
-        prefer_local = False
-        if (
-            component is None
-            and not self.file_descriptor.parameters
-            and self._ensure_cache(cache_manager).should_be_cached(self._get_cache_ref())
-        ):
-            prefer_local = True
+        prefer_local = not self.is_partial_read(component) and self._ensure_cache(
+            cache_manager
+        ).should_be_cached(self._get_cache_ref())
 
         # First see if the formatter can support direct remote read from
         # a URI. This can be called later from the local path. If it returns
