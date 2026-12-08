@@ -1,3 +1,42 @@
+Butler v30.0.13 (2026-12-08)
+============================
+
+API Changes
+-----------
+
+- Added ``FormatterV2.is_partial_read`` so formatters can declare they prefer to use remote reads for datasets even if there are no components or parameters involved. (`DM-57392 <https://rubinobs.atlassian.net/browse/DM-57392>`_)
+
+
+Bug Fixes
+---------
+
+- Fixed unintended deletion of the files when ``Datastore.put`` is called twice for the same dataset.
+  Existence check added to ``FileDatastore.ingest``` to prevent similar issues if a dataset is ingested twice.
+
+  There are still potential races in case multiple clients try to import the same dataset, but it should not happen in reality.
+
+  Fixed ``FileDatastore.knows`` to avoid potential false positives triggered by presence of datastore records. (`DM-30371 <https://rubinobs.atlassian.net/browse/DM-30371>`_)
+
+
+Performance Enhancement
+-----------------------
+
+- Now derive configuration lookup keys from storage class names without loading the storage class definitions.
+
+  ``DatasetType._lookupNames`` previously resolved the storage class, and its parent storage class for components, purely to read back names it already held.
+  Every datastore configuration lookup goes through this path -- file templates, formatters, composites, cache decisions and constraints -- so each of them imported the associated Python type unnecessarily.
+  As a consequence ``DatasetType._lookupNames`` no longer raises ``KeyError`` when a storage class name is not registered; an unknown name now fails when the storage class is actually resolved. (`DM-56109 <https://rubinobs.atlassian.net/browse/DM-56109>`_)
+
+
+Other Changes and Additions
+---------------------------
+
+- Removed the unreachable ``config`` parameter from the ``StorageClassFactory`` constructor.
+
+  ``StorageClassFactory`` uses the ``Singleton`` metaclass, whose ``__call__`` accepts no arguments, so ``StorageClassFactory(config)`` has always raised ``TypeError``.
+  Use ``StorageClassFactory().addFromConfig()`` to add definitions, as all existing callers already do. (`DM-56109 <https://rubinobs.atlassian.net/browse/DM-56109>`_)
+
+
 Butler v30.0.12 (2026-10-27)
 ============================
 
