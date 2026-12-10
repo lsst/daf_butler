@@ -61,7 +61,7 @@ def read_query_results(response: httpx2.Response) -> Iterator[QueryExecuteResult
         server-side exceptions to the client.
     """
     # There is one result page JSON object per line of the response.
-    for line in response.iter_lines():
+    for line in response.iter_lines(max_line_length=None):
         result: QueryExecuteResultData = _QueryResultTypeAdapter.validate_json(line)
         if result.type == "keep-alive":
             # Server is still in the process of generating the response.
