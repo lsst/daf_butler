@@ -44,14 +44,14 @@ dynamic = ["version"]
 [project.optional-dependencies]
 postgres = ["sqlalchemy[postgresql]"]
 remote = [
-    "httpx2",
+    "httpx2>=2.18.0",
     # RemoteButler always uses HTTPS URLs for accessing files in the Datastore,
     # so we need resources to have HTTPS support.
     "lsst-resources[https]"
 ]
 server = [
     "fastapi",
-    "httpx2",
+    "httpx2>=2.18.0",
     "lsst-resources[https,s3]",
     "safir >= 3.4.0",
     "sentry-sdk[fastapi,sqlalchemy]>=2.68.0",
