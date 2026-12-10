@@ -12,12 +12,12 @@ storageClasses:
   Wcs:
     pytype: lsst.afw.geom.skyWcs.SkyWcs
     converters:
-      lsst.images.SkyProjection: lsst.images.SkyProjection.to_legacy
+      tadpl.SkyProjection: tadpl.SkyProjection.to_legacy
   Psf:
     pytype: lsst.afw.detection.Psf
     converters:
       lsst.images.cells.CellPointSpreadFunction: lsst.images.cells.CellPointSpreadFunction.to_legacy
-      lsst.images.psfs.PointSpreadFunction: lsst.images.psfs.PointSpreadFunction.to_legacy
+      tadpl.psfs.PointSpreadFunction: tadpl.psfs.PointSpreadFunction.to_legacy
   CoaddInputs:
     pytype: lsst.afw.image.CoaddInputs
   VisitInfo:
@@ -50,7 +50,7 @@ storageClasses:
   Box2I:
     pytype: lsst.geom.Box2I
     converters:
-      lsst.images.Box: lsst.images.Box.to_legacy
+      tadpl.Box: tadpl.Box.to_legacy
   Extent2I:
     pytype: lsst.geom.Extent2I
   Point2I:
@@ -67,7 +67,7 @@ storageClasses:
       # Defaults to ``PARENT``.  Ignored if ``bbox`` is not present.
       - origin
     converters:
-      lsst.images.Image: lsst.images.Image.to_legacy
+      tadpl.Image: tadpl.Image.to_legacy
   ImageF:
     inheritsFrom: Image
     pytype: lsst.afw.image.ImageF
@@ -94,7 +94,7 @@ storageClasses:
       # Defaults to ``PARENT``.  Ignored if ``bbox`` is not present.
       - origin
     converters:
-      lsst.images.Mask: lsst.images.Mask.to_legacy
+      tadpl.Mask: tadpl.Mask.to_legacy
   MaskX:
     inheritsFrom: Mask
     pytype: lsst.afw.image.MaskX
@@ -114,7 +114,7 @@ storageClasses:
       mask: Mask
       variance: Image
     converters:
-      lsst.images.MaskedImage: lsst.images.MaskedImage.to_legacy
+      tadpl.MaskedImage: tadpl.MaskedImage.to_legacy
   MaskedImageF:
     inheritsFrom: MaskedImage
     pytype: lsst.afw.image.MaskedImageF
@@ -498,26 +498,26 @@ storageClasses:
   AstropyUnit:
     pytype: astropy.units.UnitBase
   Bounds:
-    pytype: lsst.images.Bounds
+    pytype: tadpl.Bounds
   BoxV2:
-    pytype: lsst.images.Box
+    pytype: tadpl.Box
     converters:
-      lsst.geom.Box2I: lsst.images.Box.from_legacy
+      lsst.geom.Box2I: tadpl.Box.from_legacy
   Transform:
-    pytype: lsst.images.Transform
+    pytype: tadpl.Transform
   SkyProjection:
-    pytype: lsst.images.SkyProjection
+    pytype: tadpl.SkyProjection
     converters:
       # This converter function doesn't actually work, because it takes an
       # extra argument.  But we need to declare it anyway to give the
       # legacy formatter an opportunity to do the conversion on read.
-      lsst.afw.geom.SkyWcs: lsst.images.SkyProjection.from_legacy
+      lsst.afw.geom.SkyWcs: tadpl.SkyProjection.from_legacy
   ObservationInfo:
     pytype: astro_metadata_translator.ObservationInfo
     converters:
       lsst.afw.image.VisitInfo: lsst.obs.base.MakeRawVisitInfoViaObsInfo.visitInfo2observationInfo
   ImageV2:
-    pytype: lsst.images.Image
+    pytype: tadpl.Image
     parameters:
       - bbox
     derivedComponents:
@@ -525,18 +525,18 @@ storageClasses:
       bbox: BoxV2
       unit: AstropyUnit
     converters:
-      lsst.afw.image.Image: lsst.images.Image.from_legacy
+      lsst.afw.image.Image: tadpl.Image.from_legacy
   MaskV2:
-    pytype: lsst.images.Mask
+    pytype: tadpl.Mask
     parameters:
       - bbox
     derivedComponents:
       sky_projection: SkyProjection
       bbox: BoxV2
     converters:
-      lsst.afw.image.Mask: lsst.images.Mask.from_legacy
+      lsst.afw.image.Mask: tadpl.Mask.from_legacy
   MaskedImageV2:
-    pytype: lsst.images.MaskedImage
+    pytype: tadpl.MaskedImage
     parameters:
       - bbox
       - components
@@ -549,14 +549,14 @@ storageClasses:
       unit: AstropyUnit
       components: StructuredDataDict
     converters:
-      lsst.afw.image.MaskedImage: lsst.images.MaskedImage.from_legacy
+      lsst.afw.image.MaskedImage: tadpl.MaskedImage.from_legacy
   PointSpreadFunction:
-    pytype: lsst.images.psfs.PointSpreadFunction
+    pytype: tadpl.psfs.PointSpreadFunction
     converters:
       # This converter function doesn't actually work, because it takes an
       # extra argument.  But we need to declare it anyway to give the
       # legacy formatter an opportunity to do the conversion on read.
-      lsst.afw.detection.Psf: lsst.images.psfs.PointSpreadFunction.from_legacy
+      lsst.afw.detection.Psf: tadpl.psfs.PointSpreadFunction.from_legacy
   CellPointSpreadFunction:
     inheritsFrom: PointSpreadFunction
     pytype: lsst.images.cells.CellPointSpreadFunction
@@ -585,7 +585,7 @@ storageClasses:
     converters:
       lsst.afw.image.Exposure: lsst.images.VisitImage.from_legacy
   ConvolutionKernel:
-    pytype: lsst.images.convolution_kernels.ConvolutionKernel
+    pytype: tadpl.convolution_kernels.ConvolutionKernel
   DifferenceImage:
     inheritsFrom: VisitImage
     pytype: lsst.images.DifferenceImage
@@ -595,7 +595,7 @@ storageClasses:
       kernel: ConvolutionKernel
       templates: StructuredDataList
   ColorImage:
-    pytype: lsst.images.ColorImage
+    pytype: tadpl.ColorImage
     parameters:
       - bbox
     derivedComponents:
@@ -605,9 +605,9 @@ storageClasses:
     converters:
       lsst.afw.image.ExposureSummaryStats: lsst.images.ObservationSummaryStats.from_legacy
   ImageField:
-    pytype: lsst.images.fields.BaseField
+    pytype: tadpl.fields.BaseField
   BackgroundMap:
-    pytype: lsst.images.BackgroundMap
+    pytype: tadpl.BackgroundMap
   ExtendedPsfCandidates:
     pytype: lsst.pipe.tasks.extended_psf.ExtendedPsfCandidates
     parameters:
