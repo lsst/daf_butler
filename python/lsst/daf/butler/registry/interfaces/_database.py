@@ -1147,6 +1147,13 @@ class Database(ABC):
             # condition on server side which causes IntegrityError. Instead we
             # catch these exceptions (they all inherit DatabaseError) and
             # re-check whether table is now there.
+            #
+            # The table definition must be removed from the metadata before
+            # re-checking, because getExistingTable consults the metadata
+            # first and would otherwise return the definition we just added,
+            # silently hiding the failure (e.g. a permissions error or
+            # timeout) even though the table was never created.
+            self._metadata.remove_table(name)
             table = self.getExistingTable(name, spec)
             if table is None:
                 raise
