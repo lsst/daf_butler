@@ -1136,17 +1136,17 @@ class Database(ABC):
                 f"Table {name} does not exist, and cannot be created because database {self} is read-only."
             )
 
-        table = self._metadata.add_table(self, name, spec)
         try:
-            with self._transaction() as (_, connection):
-                table.create(connection)
+            table = self._metadata.create_table(self, name, spec)
         except sqlalchemy.exc.DatabaseError:
             # Some other process could have created the table meanwhile, which
             # usually causes OperationalError or ProgrammingError. We cannot
             # use IF NOT EXISTS clause in this case due to PostgreSQL race
             # condition on server side which causes IntegrityError. Instead we
             # catch these exceptions (they all inherit DatabaseError) and
-            # re-check whether table is now there.
+            # re-check whether table is now there.  Any other failure (e.g.
+            # missing privileges or a timeout) leaves the table absent, and is
+            # re-raised.
             table = self.getExistingTable(name, spec)
             if table is None:
                 raise
@@ -2050,7 +2050,14 @@ class DatabaseMetadata:
     def __init__(self, namespace: str | None) -> None:
         self._lock = Lock()
         self._metadata = sqlalchemy.MetaData(schema=namespace)
+        # Tables known to exist in the database.  A table that is defined in
+        # self._metadata but absent here is still being created by
+        # create_table.
         self._tables: dict[str, sqlalchemy.Table] = {}
+        # Serializes in-process creation of dynamic tables.  This is separate
+        # from self._lock so that table lookups are not blocked while waiting
+        # on the database.
+        self._creation_lock = Lock()
 
     def add_table(
         self, db: Database, name: str, spec: ddl.TableSpec, **kwargs: Any
@@ -2080,11 +2087,73 @@ class DatabaseMetadata:
             if (table := self._tables.get(name)) is not None:
                 return table
 
-            table = db._convertTableSpec(name, spec, self._metadata, **kwargs)
-            for foreignKeySpec in spec.foreignKeys:
-                table.append_constraint(db._convertForeignKeySpec(name, foreignKeySpec, self._metadata))
-
+            table = self._define_table(db, name, spec, **kwargs)
             self._tables[name] = table
+            return table
+
+    def _define_table(
+        self, db: Database, name: str, spec: ddl.TableSpec, **kwargs: Any
+    ) -> sqlalchemy.schema.Table:
+        # Must be called with self._lock held.
+        key = name if self._metadata.schema is None else f"{self._metadata.schema}.{name}"
+        if (table := self._metadata.tables.get(key)) is not None:
+            # Already defined by create_table, which has not finished yet;
+            # reuse the definition rather than defining the same table twice.
+            return table
+        table = db._convertTableSpec(name, spec, self._metadata, **kwargs)
+        for foreignKeySpec in spec.foreignKeys:
+            table.append_constraint(db._convertForeignKeySpec(name, foreignKeySpec, self._metadata))
+        return table
+
+    def create_table(self, db: Database, name: str, spec: ddl.TableSpec) -> sqlalchemy.schema.Table:
+        """Create a table in the database and add it to this MetaData object,
+        unless another thread in this process has already done so.
+
+        Parameters
+        ----------
+        db : `Database`
+            Database in which to create the table.
+        name : `str`
+            The name of the table.
+        spec : `ddl.TableSpec`
+            The specification of the table.
+
+        Returns
+        -------
+        table : `sqlalchemy.schema.Table`
+            The created table.
+
+        Notes
+        -----
+        Table creation is serialized between threads, and the table is not
+        returned by `get_table` until the transaction creating it has
+        committed, so other threads cannot use it before it exists.  If
+        creation fails, the table definition is discarded and the exception
+        is propagated.
+
+        This does not protect against other processes creating the same table
+        concurrently; the caller must handle that.
+        """
+        with self._creation_lock:
+            with self._lock:
+                # Another thread may have created the table while we were
+                # waiting for the lock.
+                if (table := self._tables.get(name)) is not None:
+                    return table
+                table = self._define_table(db, name, spec)
+            try:
+                with db._transaction() as (_, connection):
+                    table.create(connection)
+            except BaseException:
+                with self._lock:
+                    # Discard the definition, unless add_table has found that
+                    # the table exists after all (e.g. because another process
+                    # created it).
+                    if name not in self._tables:
+                        self._metadata.remove(table)
+                raise
+            with self._lock:
+                self._tables[name] = table
             return table
 
     def get_table(self, name: str) -> sqlalchemy.schema.Table | None:
