@@ -104,6 +104,8 @@ Python API reference
    :no-main-docstr:
    :no-inherited-members:
    :skip: RegistryConfig
+   :skip: DataIdKey
+   :skip: DatasetId
 
 Advanced query system
 ---------------------
@@ -217,6 +219,7 @@ Registry utilities and interfaces
    :headings: ^"
    :skip: Registry
    :skip: CollectionType
+   :allowed-package-names: lsst.daf.butler
 
 .. automodapi:: lsst.daf.butler.registry.interfaces
    :headings: ^"
