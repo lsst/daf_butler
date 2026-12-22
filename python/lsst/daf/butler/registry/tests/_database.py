@@ -32,6 +32,7 @@ __all__ = ["DatabaseTests"]
 
 import asyncio
 import itertools
+import unittest.mock
 import warnings
 from abc import ABC, abstractmethod
 from collections import namedtuple
@@ -356,6 +357,32 @@ class DatabaseTests(ABC, TestCaseMixin):
         # exist, the patch intercepts that call and returns None.
         with _patch_getExistingTable(db1):
             table = db1.ensureTableExists("d", DYNAMIC_TABLE_SPEC)
+
+    def testDynamicTablesCreateFailure(self):
+        """Test that `Database.ensureTableExists` propagates errors from
+        table creation when the table was not created by someone else.
+        """
+        db = self.makeEmptyDatabase()
+        with db.declareStaticTables(create=True) as context:
+            context.addTableTuple(STATIC_TABLE_SPECS)
+        self.assertIsNone(db.getExistingTable("d", DYNAMIC_TABLE_SPEC))
+
+        # Simulate a failure of CREATE TABLE (e.g. missing privileges or a
+        # lock timeout) that leaves the table absent from the database.
+        error = sqlalchemy.exc.OperationalError("CREATE TABLE d", {}, Exception("simulated failure"))
+        with unittest.mock.patch.object(sqlalchemy.schema.Table, "create", side_effect=error):
+            with self.assertRaises(sqlalchemy.exc.OperationalError):
+                db.ensureTableExists("d", DYNAMIC_TABLE_SPEC)
+
+        # The failed table must not be left behind in the cached metadata,
+        # where it would be mistaken for an existing table.
+        self.assertIsNone(db._metadata.get_table("d"))
+        self.assertIsNone(db.getExistingTable("d", DYNAMIC_TABLE_SPEC))
+
+        # Once the problem goes away, creation should work normally.
+        table = db.ensureTableExists("d", DYNAMIC_TABLE_SPEC)
+        self.checkTable(DYNAMIC_TABLE_SPEC, table)
+        self.assertIs(db.getExistingTable("d", DYNAMIC_TABLE_SPEC), table)
 
     def testTemporaryTables(self):
         """Tests for `Database.temporary_table`, and `Database.insert` with the
