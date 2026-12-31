@@ -1087,12 +1087,14 @@ class ButlerTests(ButlerPutGetTests):
             new_butler = Butler.from_config(new_butler_cfg, writeable=True)
             self.enterContext(new_butler)
 
+            # Dry run should work without any changes.
+            new_butler.ingest_zip(zip, transfer="copy", dry_run=True)
+            self.assertEqual(list(new_butler.collections.query("*")), [])
+            self.assertEqual(list(new_butler.registry.queryDatasetTypes()), [])
+
             # This will fail since dimensions records are missing.
             with self.assertRaises(ConflictingDefinitionError):
                 new_butler.ingest_zip(zip, transfer="copy")
-
-            # Dry run should work.
-            new_butler.ingest_zip(zip, transfer="copy", dry_run=True)
 
             new_butler.ingest_zip(zip, transfer="copy", transfer_dimensions=True)
             self.assertTrue(butler.exists(refs[0]))

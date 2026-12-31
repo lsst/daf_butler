@@ -1776,11 +1776,12 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         # same order between different processes, to mitigate an issue
         # where Postgres can deadlock due to the unique index on collection
         # name. (See DM-47543).
-        runs = {ref.run for ref in refs}
-        for run in sorted(runs):
-            registered = self.collections.register(run)
-            if registered:
-                _LOG.verbose("Created RUN collection %s as part of zip ingest", run)
+        if not dry_run:
+            runs = {ref.run for ref in refs}
+            for run in sorted(runs):
+                registered = self.collections.register(run)
+                if registered:
+                    _LOG.verbose("Created RUN collection %s as part of zip ingest", run)
 
         progress = Progress("lsst.daf.butler.Butler.ingest", level=VERBOSE)
         import_info = self._prepare_ingest_file_datasets(
