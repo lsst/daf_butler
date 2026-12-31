@@ -298,6 +298,13 @@ class QueryDatasets:
                         refs = refs[0:-1]
                         limit_reached = True
 
+                    if self._with_dimension_records:
+                        # A query for datasets with dimension records returns
+                        # only those for which all the records exist, so
+                        # attach the records afterwards.
+                        data_ids = self.butler._expand_data_ids([ref.dataId for ref in refs])
+                        refs = [ref.expanded(data_id) for ref, data_id in zip(refs, data_ids, strict=True)]
+
                     yield refs
 
                     _LOG.debug("Got %d results for dataset type %s", len(refs), dataset_type)
@@ -324,7 +331,7 @@ class QueryDatasets:
             limit=limit,
             data_id={},
             bind={},
-            with_dimension_records=self._with_dimension_records,
+            with_dimension_records=False,
         )
         with self.butler._query_all_datasets_by_page(args) as iterator:
             yield chain.from_iterable(iterator)
@@ -343,7 +350,7 @@ class QueryDatasets:
             where=self._where,
             limit=limit,
             order_by=self._order_by,
-            with_dimension_records=self._with_dimension_records,
+            with_dimension_records=False,
         )
 
         yield iter(refs)

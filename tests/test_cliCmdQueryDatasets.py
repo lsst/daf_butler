@@ -40,6 +40,7 @@ from lsst.daf.butler.tests import addDatasetType
 from lsst.daf.butler.tests.utils import (
     ButlerTestHelper,
     MetricTestRepo,
+    create_populated_sqlite_registry,
     makeTestTempDir,
     readTable,
     removeTestTempDir,
@@ -426,6 +427,40 @@ class QueryDatasetsTest(unittest.TestCase, ButlerTestHelper):
                 collections="*",
                 glob=["test_metric_comp", "raw"],
             )
+
+    def test_missing_dimension_records(self):
+        """Test that datasets without a region record are not dropped."""
+        data = "resource://lsst.daf.butler/tests/registry_data"
+        butler = self.enterContext(
+            create_populated_sqlite_registry(f"{data}/base.yaml", f"{data}/spatial.yaml")
+        )
+        # Add a visit that has no regions for its detectors.
+        visit = butler.query_dimension_records("visit", visit=1, instrument="Cam1")[0].toDict()
+        butler.registry.insertDimensionData("visit", dict(visit, id=3, name="3"))
+        dataset_type = addDatasetType(butler, "image", {"instrument", "visit", "detector"}, "int")
+        butler.collections.register("run")
+        data_ids = [
+            {"instrument": "Cam1", "visit": visit, "detector": detector}
+            for visit in (1, 2, 3)
+            for detector in (1, 2, 3, 4)
+        ]
+        butler.registry.insertDatasets(dataset_type, data_ids, "run")
+        n_regions = len(butler.query_dimension_records("visit_detector_region"))
+        self.assertLess(n_regions, len(data_ids))
+        query = script.QueryDatasets(
+            glob=("image",),
+            collections=("run",),
+            where="",
+            find_first=False,
+            show_uri=False,
+            butler=butler,
+            with_dimension_records=True,
+        )
+        records = [
+            ref.dataId.records["visit_detector_region"] for refs in query.getDatasets() for ref in refs
+        ]
+        self.assertEqual(len(records), len(data_ids))
+        self.assertEqual(sum(record is not None for record in records), n_regions)
 
     def testFindFirstAndCollections(self):
         """Test the find-first option, and the collections option, since it
