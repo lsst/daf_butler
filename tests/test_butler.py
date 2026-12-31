@@ -46,7 +46,6 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import astropy.time
-from sqlalchemy.exc import IntegrityError
 
 from lsst.daf.butler import (
     Butler,
@@ -2108,9 +2107,12 @@ class FileDatastoreButlerTests(ButlerTests):
         with self.assertRaises(TypeError):
             butler.removeRuns(["Chain"])
 
-        # Remove without unlinking from chain should fail.
-        with self.assertRaises(IntegrityError):
-            butler.removeRuns([run1])
+        # Remove without unlinking from chain should fail, before any dataset
+        # is removed.
+        with self.assertRaisesRegex(OrphanedRecordError, "run1 in Chain"):
+            butler.removeRuns([run2, run1])
+        self.assertEqual(butler.get(ref1), metric)
+        self.assertEqual(butler.get(ref2), metric)
 
         # Remove from both runs. No longer use unstore parameter since it
         # always purges.

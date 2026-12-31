@@ -89,6 +89,7 @@ from ..registry import (
     ConflictingDefinitionError,
     DataIdError,
     MissingDatasetTypeError,
+    OrphanedRecordError,
     RegistryDefaults,
     _RegistryFactory,
 )
@@ -1528,15 +1529,27 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
 
         with self._caching_context():
             # Get information about these RUNs.
-            collections_info = self.collections.query_info(names, include_parents=unlink_from_chains)
+            collections_info = self.collections.query_info(names, include_parents=True)
             for info in collections_info:
                 if info.type is not CollectionType.RUN:
                     raise TypeError(f"The collection type of '{info.name}' is {info.type.name}, not RUN.")
-                if unlink_from_chains:
-                    if info.parents is None:  # For mypy.
-                        raise AssertionError("Internal error: Collection parents required but not received")
-                    for parent in info.parents:
-                        parents_to_children[parent].add(info.name)
+                if info.parents is None:  # For mypy.
+                    raise AssertionError("Internal error: Collection parents required but not received")
+                for parent in info.parents:
+                    parents_to_children[parent].add(info.name)
+
+            # The datasets are deleted before the collections, so a RUN that
+            # can not be removed has to be found before anything is deleted.
+            if parents_to_children and not unlink_from_chains:
+                raise OrphanedRecordError(
+                    "RUN collections can not be removed because they are members of CHAINED collections: "
+                    + "; ".join(
+                        f"{', '.join(sorted(children))} in {parent}"
+                        for parent, children in sorted(parents_to_children.items())
+                    )
+                    + ". No datasets have been removed. Use unlink_from_chains=True to remove the RUN "
+                    "collections from their parents."
+                )
 
             # Update the names in case the query unexpectedly had a wildcard.
             names = [info.name for info in collections_info]
@@ -1556,9 +1569,9 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
 
         # Now can remove the actual RUN collection and unlink from chains.
         with self._registry.transaction():
-            # This will fail if caller is not unlinking from chains but the
-            # RUN is in a chain -- but we have already deleted all the datasets
-            # by this point.
+            # This will fail if a RUN was added to a chain after the parents
+            # were checked -- but we have already deleted all the datasets by
+            # this point.
             if unlink_from_chains:
                 # Use deterministic order for deletions to attempt to minimize
                 # risk of deadlocks for parallel deletes.
