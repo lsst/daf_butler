@@ -1889,12 +1889,13 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         _LOG.verbose("Ingesting %d file dataset%s.", len(datasets), "" if len(datasets) == 1 else "s")
         progress = Progress("lsst.daf.butler.Butler.ingest", level=VERBOSE)
 
-        new_datasets, existing_datasets = self._partition_datasets_by_known(datasets)
+        new_datasets, existing_datasets = self._partition_datasets_by_known(datasets, split=skip_existing)
         if existing_datasets:
             if skip_existing:
                 _LOG.info(
                     "Skipping %d datasets which already exist in the repository.", len(existing_datasets)
                 )
+                datasets = (*new_datasets, *existing_datasets)
             else:
                 raise ConflictingDefinitionError(
                     f"Datastore already contains {len(existing_datasets)} of the given datasets."
@@ -1942,11 +1943,14 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
                 ) from e
 
     def _partition_datasets_by_known(
-        self, datasets: Iterable[FileDataset]
+        self, datasets: Iterable[FileDataset], split: bool = False
     ) -> tuple[list[FileDataset], list[FileDataset]]:
         """Divides the given `FileDataset` objects into two groups: those for
         which the Datastore already has an entry, and those for which it does
         not.
+
+        A file for which only some of the datasets are known counts as known,
+        or is divided into two `FileDataset` objects if ``split`` is `True`.
         """
         new_datasets = []
         existing_datasets = []
@@ -1955,10 +1959,15 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         known_refs = self._datastore.knows_these(refs)
 
         for dataset in datasets:
-            if any(known_refs[ref] for ref in dataset.refs):
-                existing_datasets.append(dataset)
-            else:
+            unknown = [ref for ref in dataset.refs if not known_refs[ref]]
+            if len(unknown) == len(dataset.refs):
                 new_datasets.append(dataset)
+            elif unknown and split:
+                known = [ref for ref in dataset.refs if known_refs[ref]]
+                new_datasets.append(FileDataset(dataset.path, unknown, formatter=dataset.formatter))
+                existing_datasets.append(FileDataset(dataset.path, known, formatter=dataset.formatter))
+            else:
+                existing_datasets.append(dataset)
 
         return new_datasets, existing_datasets
 

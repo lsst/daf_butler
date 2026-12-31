@@ -1319,6 +1319,12 @@ class ButlerTests(ButlerPutGetTests):
         multi2b = butler.get(datasetTypeName, dataId2)
         self.assertEqual(multi2, multi2b)
 
+        # Ingest the same file again, for which only one dataset is known.
+        partial = FileDataset(path=metricFile, refs=refs, formatter=MultiDetectorFormatter)
+        butler.ingest(partial, transfer="copy", skip_existing=True)
+        self.assertEqual(butler.get(datasetTypeName, dataId1), multi1)
+        self.assertEqual(butler.get(datasetTypeName, dataId2), multi2)
+
         # Ensure we can ingest 0 datasets
         datasets = []
         butler.ingest(*datasets)
