@@ -1771,6 +1771,22 @@ class ParquetFormatterArrowTableTestCase(unittest.TestCase):
         self.assertEqual(tab1_astropy_arrow, tab1)
 
     @unittest.skipUnless(pd is not None, "Cannot test reading as a dataframe without pandas.")
+    def testConcatenatedArrowTable(self):
+        """The metadata of joined tables is that of the first table."""
+        tables = [
+            astropy_to_arrow(atable.Table({"s": strings, "b": [s.encode() for s in strings]}))
+            for strings in (["a", "bc"], ["defgh", "i", "jklmnopqr"])
+        ]
+        self.butler.put(pa.concat_tables(tables), self.datasetType, dataId={})
+
+        expected = ["a", "bc", "defgh", "i", "jklmnopqr"]
+        for storage_class in ("ArrowAstropy", "ArrowNumpy", "ArrowNumpyDict"):
+            tab = self.butler.get(self.datasetType, dataId={}, storageClass=storage_class)
+            self.assertEqual(list(tab["s"]), expected)
+            self.assertEqual(np.asarray(tab["b"]).tolist(), [s.encode() for s in expected])
+        rowcount = self.butler.get(self.datasetType.componentTypeName("rowcount"), dataId={})
+        self.assertEqual(rowcount, len(expected))
+
     def testWriteArrowTableReadAsSingleIndexDataFrame(self):
         df1, allColumns = _makeSingleIndexDataFrame()
 
