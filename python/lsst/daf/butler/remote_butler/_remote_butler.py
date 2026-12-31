@@ -521,7 +521,9 @@ class RemoteButler(Butler):  # numpydoc ignore=PR02
         # Sort to ensure that in many refs to one file situation the same
         # ref is used for any prefix that might be added.
         for ref in sorted(refs):
-            prefix = str(ref.id)[:8] + "-" if add_prefix else ""
+            # The first characters of a UUIDv7 are the same for all datasets
+            # made within a minute, so use all of them.
+            prefix = f"{ref.id}-" if add_prefix else ""
             file_info = _to_file_payload(self._get_file_info_for_ref(ref)).file_info
             for file in file_info:
                 source_uri = ResourcePath(str(file.url))
@@ -542,6 +544,11 @@ class RemoteButler(Butler):  # numpydoc ignore=PR02
                     target_uri = determine_destination_for_retrieved_artifact(
                         destination, relative_path, preserve_path, prefix
                     )
+                    if target_uri in artifact_map:
+                        raise FileExistsError(
+                            f"More than one of the requested artifacts would be written to {target_uri}. "
+                            "Retrieve them separately or, if possible, with their full paths."
+                        )
                     # Because signed URLs expire, we want to do the transfer
                     # soon after retrieving the URL.
                     target_uri.transfer_from(source_uri, transfer="copy", overwrite=overwrite)

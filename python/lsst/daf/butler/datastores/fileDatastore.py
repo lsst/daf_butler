@@ -2149,7 +2149,9 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Sort to ensure that in many refs to one file situation the same
         # ref is used for any prefix that might be added.
         for ref in sorted(refs):
-            prefix = str(ref.id)[:8] + "-" if add_prefix else ""
+            # The first characters of a UUIDv7 are the same for all datasets
+            # made within a minute, so use all of them.
+            prefix = f"{ref.id}-" if add_prefix else ""
             for info in records[ref.id]:
                 location = info.file_location(self.locationFactory)
                 source_uri = location.uri
@@ -2167,6 +2169,11 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     target_uri = determine_destination_for_retrieved_artifact(
                         destination, location.pathInStore, preserve_path, prefix
                     )
+                    if target_uri in artifact_map:
+                        raise FileExistsError(
+                            f"More than one of the requested artifacts would be written to {target_uri}. "
+                            "Retrieve them separately or, if possible, with their full paths."
+                        )
                     to_transfer[cleaned_source_uri] = target_uri
                     artifact_map[target_uri] = ArtifactIndexInfo.from_single(info.to_simple(), ref.id)
                 else:

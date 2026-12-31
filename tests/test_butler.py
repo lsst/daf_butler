@@ -2022,6 +2022,30 @@ class FileDatastoreButlerTests(ButlerTests):
         with self.assertRaises(FileTemplateValidationError):
             butler.put(metric, "metric3", dataId1)
 
+    def testRetrieveSameFileNames(self) -> None:
+        """Test retrieval of artifacts that differ only in the directory."""
+        butler, dataset_type = self.create_butler(self.default_run, "StructuredDataDictYaml", "metrics")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            root = ResourcePath(tmpdir, forceDirectory=True)
+            datasets = []
+            for visit in (423, 424):
+                path = root.join(f"in{visit}/same.yaml")
+                path.write(f"visit: {visit}\n".encode())
+                data_id = butler.registry.expandDataId(instrument="DummyCamComp", visit=visit)
+                ref = DatasetRef(dataset_type, data_id, run=self.default_run)
+                datasets.append(FileDataset(path, ref))
+            butler.ingest(*datasets, transfer="direct")
+            refs = [dataset.refs[0] for dataset in datasets]
+
+            with self.assertRaisesRegex(FileExistsError, "More than one of the requested artifacts"):
+                butler.retrieveArtifacts(refs, root.join("out/"), preserve_path=False, overwrite=True)
+
+            zip_file = butler.retrieve_artifacts_zip(refs, root)
+            butler.pruneDatasets(refs, purge=True, unstore=True)
+            butler.ingest_zip(zip_file, transfer="copy")
+            for ref in refs:
+                self.assertEqual(butler.get(ref), {"visit": ref.dataId["visit"]})
+
     def testImportExport(self) -> None:
         # Run put/get tests just to create and populate a repo.
         storageClass = self.storageClassFactory.getStorageClass("StructuredDataNoComponents")
