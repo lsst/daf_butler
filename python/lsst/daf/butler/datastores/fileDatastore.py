@@ -2850,6 +2850,9 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Record each time we have done a "direct" transfer.
         direct_transfers = []
 
+        # Location in this datastore for each zip file with an absolute URI.
+        zip_locations: dict[ResourcePath, Location] = {}
+
         # Keep track of all the file transfers that are required.
         from_to: list[tuple[ResourcePath, ResourcePath]] = []
 
@@ -2902,12 +2905,24 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                             template_ref = ref
                             if info.component:
                                 template_ref = ref.makeComponentRef(info.component)
-                            target_location = self._calculate_ingested_datastore_name(
-                                source_location.uri,
-                                template_ref,
-                            )
-
-                            info = info.update(path=target_location.pathInStore.path)
+                            fragment = source_location.uri.fragment
+                            if fragment.startswith("zip-path="):
+                                # The members have to stay in one file, with
+                                # the name that an ingest here would give it.
+                                zip_uri = source_location.uri.replace(fragment="")
+                                if zip_uri not in zip_locations:
+                                    index = ZipIndex.from_zip_file(zip_uri)
+                                    zip_locations[zip_uri] = self.locationFactory.fromPath(
+                                        index.calculate_zip_file_path_in_store()
+                                    )
+                                target_location = zip_locations[zip_uri]
+                                info = info.update(path=f"{target_location.pathInStore.path}#{fragment}")
+                            else:
+                                target_location = self._calculate_ingested_datastore_name(
+                                    source_location.uri,
+                                    template_ref,
+                                )
+                                info = info.update(path=target_location.pathInStore.path)
 
                     # Need to transfer it to the new location.
                     from_to.append((source_location.uri, target_location.uri))

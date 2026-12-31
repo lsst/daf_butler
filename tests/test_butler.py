@@ -1117,6 +1117,37 @@ class ButlerTests(ButlerPutGetTests):
         with self.assertRaises(ValueError):
             butler.retrieve_artifacts_zip([], destination=".")
 
+    def test_transfer_from_direct_zip(self) -> None:
+        """Transfer datasets of a Zip file that is outside the source."""
+        butler, dataset_type = self.create_butler(
+            run=self.default_run, storageClass="StructuredData", datasetTypeName="metrics"
+        )
+        metric = makeExampleMetrics()
+        refs = [
+            butler.put(metric, dataset_type, instrument="DummyCamComp", visit=visit)
+            for visit in (423, 424, 425)
+        ]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            zip = butler.retrieve_artifacts_zip(refs, destination=tmpdir)
+            repos = []
+            for name in ("source", "target"):
+                config = make_repo_for_test(os.path.join(tmpdir, name))
+                repos.append(self.enterContext(Butler.from_config(config, writeable=True)))
+            source, target = repos
+            source.ingest_zip(zip, transfer="direct", transfer_dimensions=True)
+
+            transferred = target.transfer_from(
+                source, refs, transfer="copy", register_dataset_types=True, transfer_dimensions=True
+            )
+            self.assertEqual(len(transferred), len(refs))
+            for ref in refs:
+                self.assertEqual(target.get(ref), metric)
+
+            # There is one copy of the file, and it is inside the target.
+            files = {target.getURI(ref).replace(fragment="") for ref in refs}
+            self.assertEqual(len(files), 1)
+            self.assertNotEqual(files, {source.getURI(refs[0]).replace(fragment="")})
+
     def testIngest(self) -> None:
         butler = self.create_empty_butler(run=self.default_run)
 
@@ -2701,6 +2732,9 @@ class InMemoryDatastoreButlerTestCase(ButlerTests, unittest.TestCase):
     registryStr = "/gen3.sqlite3"
 
     def testIngest(self) -> None:
+        pass
+
+    def test_transfer_from_direct_zip(self) -> None:
         pass
 
     def test_ingest_zip(self) -> None:
