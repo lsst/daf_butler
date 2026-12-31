@@ -34,6 +34,8 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy
 
+from lsst.utils.iteration import chunk_iterable
+
 from ... import ddl
 from ..._collection_type import CollectionType
 from ...column_spec import COLLECTION_NAME_MAX_LENGTH
@@ -181,15 +183,22 @@ class NameKeyCollectionManager(DefaultCollectionManager[str]):
 
     def getParentChains(self, key: str) -> set[str]:
         # Docstring inherited from CollectionManager.
+        return self.get_parent_chains([key]).get(key, set())
+
+    def get_parent_chains(self, keys: Iterable[str]) -> Mapping[str, set[str]]:
+        # Docstring inherited from CollectionManager.
         table = self._tables.collection_chain
-        sql = (
-            sqlalchemy.sql.select(table.columns["parent"])
-            .select_from(table)
-            .where(table.columns["child"] == key)
-        )
-        with self._db.query(sql) as sql_result:
-            parent_names = set(sql_result.scalars().all())
-        return parent_names
+        parents: dict[str, set[str]] = {}
+        for chunk in chunk_iterable(keys):
+            sql = (
+                sqlalchemy.sql.select(table.columns["child"], table.columns["parent"])
+                .select_from(table)
+                .where(self._db.make_in_array_constraint(table.columns["child"], chunk))
+            )
+            with self._db.query(sql) as sql_result:
+                for child, parent in sql_result:
+                    parents.setdefault(child, set()).add(parent)
+        return parents
 
     def lookup_name_sql(
         self, sql_key: sqlalchemy.ColumnElement[str], sql_from_clause: Joinable

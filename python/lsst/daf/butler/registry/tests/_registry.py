@@ -1138,6 +1138,18 @@ class RegistryTests(ABC):
         self.assertEqual(registry.getCollectionParentChains(chain1), {chain2})
         self.assertEqual(registry.getCollectionParentChains(run2), {chain1, chain2})
 
+        # The parents of any number of collections need the same number of
+        # queries. A chain needs another one, for its children.
+        parents = {tag1: {chain1}, run1: set(), run2: {chain1, chain2}, chain1: {chain2}, chain2: set()}
+        n_queries = []
+        for names in ([run2, chain1], list(parents)):
+            db = butler._registry._db
+            with unittest.mock.patch.object(db, "query", wraps=db.query) as query:
+                infos = butler.collections.query_info(names, include_parents=True)
+            self.assertEqual({info.name: info.parents for info in infos}, {k: parents[k] for k in names})
+            n_queries.append(query.call_count)
+        self.assertEqual(n_queries[0], n_queries[1])
+
         if self.supportsCollectionRegex:
             # Query for collections matching a regex.
             with self.assertWarns(FutureWarning):
