@@ -85,6 +85,14 @@ class AstropyTimeNsecTaiTestCase(unittest.TestCase):
             value = self.decor.process_result_value(value, self.dialect)
             self.assertTrue(time_utils.TimeConverter().times_equal(atime, value))
 
+    def test_nanoseconds(self):
+        """Test that a time that is already in nanoseconds is not changed."""
+        self.assertEqual(
+            self.decor.process_bind_param(1234567890123456789, self.dialect), 1234567890123456789
+        )
+        with self.assertRaises(TypeError):
+            self.decor.process_bind_param("2020-01-01", self.dialect)
+
 
 if __name__ == "__main__":
     unittest.main()

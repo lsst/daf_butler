@@ -228,10 +228,14 @@ class AstropyTimeNsecTai(sqlalchemy.TypeDecorator):
     cache_ok = True
 
     def process_bind_param(
-        self, value: astropy.time.Time | None, dialect: sqlalchemy.engine.Dialect
+        self, value: astropy.time.Time | int | None, dialect: sqlalchemy.engine.Dialect
     ) -> int | None:
         if value is None:
             return None
+        if isinstance(value, int):
+            # Already in nanoseconds; used for a time that is the same in many
+            # rows, because the conversion is slow.
+            return value
         if not isinstance(value, astropy.time.Time):
             raise TypeError(f"Unsupported type: {type(value)}, expected astropy.time.Time")
         value = time_utils.TimeConverter().astropy_to_nsec(value)

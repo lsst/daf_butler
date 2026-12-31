@@ -26,6 +26,7 @@ from ....dimensions import DataCoordinate, DimensionGroup, DimensionUniverse
 from ....direct_query_driver import SqlJoinsBuilder, SqlSelectBuilder  # new query system, server+direct only
 from ....queries import QueryFactoryFunction
 from ....queries import tree as qt  # new query system, both clients + server
+from ....time_utils import TimeConverter
 from ..._caching_context import CachingContext
 from ..._collection_summary import CollectionSummary
 from ..._exceptions import ConflictingDefinitionError, OrphanedRecordError
@@ -740,11 +741,11 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         # Current timestamp, type depends on schema version. Use microsecond
         # precision for astropy time to keep things consistent with
         # TIMESTAMP(6) SQL type.
-        timestamp: datetime.datetime | astropy.time.Time
+        timestamp: datetime.datetime | int
         if self._use_astropy_ingest_date:
             # Astropy `now()` precision should be the same as `now()` which
-            # should mean microsecond.
-            timestamp = astropy.time.Time.now()
+            # should mean microsecond.  Convert it once and not in each row.
+            timestamp = TimeConverter().astropy_to_nsec(astropy.time.Time.now())
         else:
             timestamp = datetime.datetime.now(datetime.UTC)
 
@@ -824,7 +825,9 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         if self._use_astropy_ingest_date:
             # Astropy `now()` precision should be the same as `now()` which
             # should mean microsecond.
-            timestamp = sqlalchemy.sql.literal(astropy.time.Time.now(), type_=ddl.AstropyTimeNsecTai)
+            timestamp = sqlalchemy.sql.literal(
+                TimeConverter().astropy_to_nsec(astropy.time.Time.now()), type_=ddl.AstropyTimeNsecTai
+            )
         else:
             timestamp = sqlalchemy.sql.literal(datetime.datetime.now(datetime.UTC))
         collection_fkey_name = self._collections.getCollectionForeignKeyName()
@@ -852,7 +855,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         dataset_type_storage: dict[str, _DatasetRecordStorage],
         tags_table: sqlalchemy.Table,
         tags_rows: list[dict[str, object]],
-        timestamp: sqlalchemy.BindParameter[astropy.time.Time | datetime.datetime],
+        timestamp: sqlalchemy.BindParameter[int | datetime.datetime],
     ) -> None:
         # We'll insert all new rows into a temporary table
         table_spec = makeTagTableSpec(dimensions, type(self._collections), constraints=False)
@@ -1025,7 +1028,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         dataset_type_storage: dict[str, _DatasetRecordStorage],
         tags_table: sqlalchemy.Table,
         tags_rows: list[dict[str, object]],
-        timestamp: sqlalchemy.BindParameter[astropy.time.Time | datetime.datetime],
+        timestamp: sqlalchemy.BindParameter[int | datetime.datetime],
     ) -> None:
         static_rows = [
             {

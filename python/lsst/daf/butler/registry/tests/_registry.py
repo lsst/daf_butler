@@ -36,6 +36,7 @@ import itertools
 import re
 import time
 import unittest
+import unittest.mock
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict, namedtuple
@@ -76,6 +77,7 @@ from ..._storage_class import StorageClass
 from ..._timespan import Timespan
 from ...dimensions import DataCoordinate, DataCoordinateSet, DimensionUniverse, SkyPixDimension
 from ...direct_butler import DirectButler
+from ...time_utils import TimeConverter
 from .._collection_summary import CollectionSummary
 from .._config import RegistryConfig
 from .._exceptions import (
@@ -286,6 +288,23 @@ class RegistryTests(ABC):
             )
             with self.assertRaisesRegex(ValueError, "Incompatible dimension universe versions"):
                 registry.registerDatasetType(dataset_type)
+
+    def testIngestDateConversion(self):
+        """Test that the ingest date, which is the same for all datasets of a
+        call, is not converted for each of them.
+        """
+        butler = self.make_butler()
+        self.load_data(butler, "base.yaml")
+        registry = butler.registry
+        dataset_type = DatasetType("test_type", ["instrument", "detector"], "int", universe=butler.dimensions)
+        registry.registerDatasetType(dataset_type)
+        registry.registerRun("run")
+        data_ids = [{"instrument": "Cam1", "detector": n} for n in (1, 2, 3, 4)]
+        with unittest.mock.patch.object(
+            TimeConverter, "astropy_to_nsec", autospec=True, side_effect=TimeConverter.astropy_to_nsec
+        ) as convert:
+            registry.insertDatasets(dataset_type, data_ids, run="run")
+        self.assertLessEqual(convert.call_count, 1)
 
     def testDatasetTypeCache(self):
         """Test for dataset type cache update logic after a cache miss."""
