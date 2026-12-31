@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy
 
+from lsst.utils.iteration import chunk_iterable
+
 from ..._collection_type import CollectionType
 from ...column_spec import COLLECTION_NAME_MAX_LENGTH
 from ...timespan_database_representation import TimespanDatabaseRepresentation
@@ -180,17 +182,24 @@ class SynthIntKeyCollectionManager(DefaultCollectionManager[int]):
 
     def getParentChains(self, key: int) -> set[str]:
         # Docstring inherited from CollectionManager.
+        return self.get_parent_chains([key]).get(key, set())
+
+    def get_parent_chains(self, keys: Iterable[int]) -> Mapping[int, set[str]]:
+        # Docstring inherited from CollectionManager.
         chain = self._tables.collection_chain
         collection = self._tables.collection
-        sql = (
-            sqlalchemy.sql.select(collection.columns["name"])
-            .select_from(collection)
-            .join(chain, onclause=collection.columns[self._collectionIdName] == chain.columns["parent"])
-            .where(chain.columns["child"] == key)
-        )
-        with self._db.query(sql) as sql_result:
-            parent_names = set(sql_result.scalars().all())
-        return parent_names
+        parents: dict[int, set[str]] = {}
+        for chunk in chunk_iterable(keys):
+            sql = (
+                sqlalchemy.sql.select(chain.columns["child"], collection.columns["name"])
+                .select_from(collection)
+                .join(chain, onclause=collection.columns[self._collectionIdName] == chain.columns["parent"])
+                .where(self._db.make_in_array_constraint(chain.columns["child"], chunk))
+            )
+            with self._db.query(sql) as sql_result:
+                for child, name in sql_result:
+                    parents.setdefault(child, set()).add(name)
+        return parents
 
     def lookup_name_sql(
         self, sql_key: sqlalchemy.ColumnElement[int], sql_from_clause: Joinable

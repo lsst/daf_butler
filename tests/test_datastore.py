@@ -92,6 +92,7 @@ from lsst.daf.butler.tests import (
 from lsst.daf.butler.tests.dict_convertible_model import DictConvertibleModel
 from lsst.daf.butler.tests.utils import TestCaseMixin
 from lsst.resources import ResourcePath
+from lsst.resources._resourcePath import MBulkResult
 from lsst.utils import doImport
 from lsst.utils.introspection import get_full_type_name
 
@@ -766,6 +767,33 @@ class DatastoreTests(DatastoreTestsBase):
         with self.assertRaises(FileNotFoundError):
             datastore.get(refInner)
 
+    def testIngestTransaction(self) -> None:
+        """An ingest is undone if the transaction around it fails."""
+        for mode in ("copy", "move", "hardlink"):
+            if mode not in self.ingestTransferModes:
+                continue
+            with self.subTest(mode=mode):
+                datastore = self.makeDatastore(f"transaction_{mode}")
+                roots = [root for root in datastore.roots.values() if root is not None]
+
+                def fail(
+                    obj: MetricsExample,
+                    path: str,
+                    ref: DatasetRef,
+                    mode: str = mode,
+                    datastore: Datastore = datastore,
+                ) -> None:
+                    with self.assertRaises(TransactionTestError):
+                        with datastore.transaction():
+                            datastore.ingest(FileDataset(path=os.path.abspath(path), refs=ref), transfer=mode)
+                            self.assertEqual(obj, datastore.get(ref))
+                            raise TransactionTestError("This should roll back the transaction")
+                    self.assertTrue(os.path.exists(path))
+
+                before = set(ResourcePath.findFileResources(roots))
+                self.runIngestTest(fail)
+                self.assertEqual(set(ResourcePath.findFileResources(roots)), before)
+
     def _prepareIngestTest(self) -> tuple[MetricsExample, DatasetRef]:
         storageClass = self.storageClassFactory.getStorageClass("StructuredData")
         dimensions = self.universe.conform(("visit", "physical_filter"))
@@ -1419,6 +1447,27 @@ class TrashDatastoreTestCase(PosixDatastoreTestCase):
         for u in removed:
             self.assertFalse(u.exists())
 
+    def test_empty_trash_failure(self) -> None:
+        """Test that files that can not be removed stay in the trash."""
+        datastore, *refs = self.prepDeleteTest(n_refs=3)
+        uris = {datastore.getURI(ref) for ref in refs}
+        bad = datastore.getURI(refs[0])
+        mremove = ResourcePath.mremove
+
+        def fail(uris, *, do_raise=True):
+            result = mremove([uri for uri in uris if uri != bad], do_raise=do_raise)
+            return {**result, bad: MBulkResult(False, PermissionError("Not permitted."))}
+
+        datastore.trash(refs)
+        with (
+            unittest.mock.patch.object(ResourcePath, "mremove", fail),
+            self.assertLogs("lsst.daf.butler", "WARNING"),
+        ):
+            self.assertEqual(datastore.emptyTrash(refs=refs), uris - {bad})
+        self.assertTrue(bad.exists())
+        self.assertEqual(datastore.emptyTrash(), {bad})
+        self.assertFalse(bad.exists())
+
 
 class CleanupPosixDatastoreTestCase(DatastoreTestsBase, unittest.TestCase):
     """Test datastore cleans up on failure."""
@@ -1871,6 +1920,37 @@ cached:
             self.assertTrue(defined)
             self.assertEqual(cache_manager.cache_directory, ResourcePath(cache_dir, forceDirectory=True))
 
+    def testRemoveFromSharedCache(self) -> None:
+        """A file that another process put into the cache can be removed."""
+        config_str = f"""
+cached:
+  root: '{self.root}/shared'
+  default: true
+  cacheable:
+    metric9: false
+  expiry:
+    mode: datasets
+    threshold: 100
+        """
+        first = self._make_cache_manager(config_str)
+        self.assertIsNotNone(first.move_to_cache(self.files[0], self.refs[0]))
+        self.assertIsNotNone(first.move_to_cache(self.files[1], self.refs[1]))
+
+        # A new cache manager has not looked into the directory yet.
+        second = self._make_cache_manager(config_str)
+        second.remove_from_cache(self.refs[0])
+        with second.find_in_cache(self.refs[0], ".txt") as found:
+            self.assertIsNone(found)
+        with second.find_in_cache(self.refs[1], ".txt") as found:
+            self.assertIsNotNone(found)
+
+        # The new content of the dataset is the one that is found.
+        self.files[2].write(b"new content")
+        self.assertIsNotNone(second.move_to_cache(self.files[2], self.refs[0]))
+        with first.find_in_cache(self.refs[0], ".txt") as found:
+            assert found is not None
+            self.assertEqual(found.read(), b"new content")
+
     def testExplicitCacheDir(self) -> None:
         config_str = f"""
 cached:
@@ -1887,6 +1967,44 @@ cached:
 
         # Test that the cache directory is not marked temporary
         self.assertFalse(cache_manager.cache_directory.isTemporary)
+
+    def testScanCache(self) -> None:
+        """The registry of the cache follows the content of the directory."""
+        config_str = f"""
+cached:
+  root: '{self.root}/scanned'
+  default: true
+  cacheable:
+    metric9: false
+  expiry:
+    mode: datasets
+    threshold: 100
+        """
+        first = self._make_cache_manager(config_str)
+        second = self._make_cache_manager(config_str)
+        for n in range(3):
+            first.move_to_cache(self.files[n], self.refs[n])
+        second.scan_cache()
+        self.assertEqual(second.file_count, 3)
+        self.assertEqual(second.cache_size, first.cache_size)
+
+        # Files that are in use are not part of the registry.
+        with first.find_in_cache(self.refs[0], ".txt") as found:
+            assert found is not None
+            second.scan_cache()
+            self.assertEqual(second.file_count, 3)
+
+        first.remove_from_cache(self.refs[1])
+        second.scan_cache()
+        self.assertEqual(second.file_count, 2)
+        self.assertFalse(second.known_to_cache(self.refs[1]))
+
+        # Something else can clean up the whole directory.
+        shutil.rmtree(first.cache_directory.ospath)
+        second.scan_cache()
+        self.assertEqual(second.file_count, 0)
+        self.assertIsNotNone(second.move_to_cache(self.files[3], self.refs[3]))
+        self.assertTrue(second.known_to_cache(self.refs[3]))
 
     def testUnexpectedFilesInCacheDir(self) -> None:
         """Test for regression of a bug where extraneous files in a cache

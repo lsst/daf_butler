@@ -50,6 +50,7 @@ __all__ = (
     "TableSpec",
 )
 
+import functools
 import logging
 import uuid
 from base64 import b64decode, b64encode
@@ -173,6 +174,14 @@ class Base64Bytes(_Base64Text):
 LocalBase64Bytes = Base64Bytes
 
 
+@functools.lru_cache(maxsize=10_000)
+def _decode_region(value: str) -> Region:
+    """Decode a region.  Spatial joins return the same few thousand regions
+    again and again, so they are shared, and must not be modified in place.
+    """
+    return Region.decodeBase64(value)
+
+
 class Base64Region(_Base64Text):
     """A SQLAlchemy custom type for Python `lsst.sphgeom.Region`.
 
@@ -189,7 +198,7 @@ class Base64Region(_Base64Text):
     def process_result_value(self, value: str | None, dialect: sqlalchemy.engine.Dialect) -> Region | None:
         if value is None:
             return None
-        return Region.decodeBase64(value)
+        return _decode_region(value)
 
     @property
     def python_type(self) -> type[Region]:
@@ -228,10 +237,14 @@ class AstropyTimeNsecTai(sqlalchemy.TypeDecorator):
     cache_ok = True
 
     def process_bind_param(
-        self, value: astropy.time.Time | None, dialect: sqlalchemy.engine.Dialect
+        self, value: astropy.time.Time | int | None, dialect: sqlalchemy.engine.Dialect
     ) -> int | None:
         if value is None:
             return None
+        if isinstance(value, int):
+            # Already in nanoseconds; used for a time that is the same in many
+            # rows, because the conversion is slow.
+            return value
         if not isinstance(value, astropy.time.Time):
             raise TypeError(f"Unsupported type: {type(value)}, expected astropy.time.Time")
         value = time_utils.TimeConverter().astropy_to_nsec(value)

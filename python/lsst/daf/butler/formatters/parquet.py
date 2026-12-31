@@ -60,6 +60,7 @@ from fnmatch import fnmatchcase
 from typing import IO, TYPE_CHECKING, Any, cast
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from lsst.daf.butler import DatasetProvenance, FormatterV2
@@ -145,19 +146,9 @@ class ParquetFormatter(FormatterV2):
                 # depending on the input type.
                 return schema
             elif component == "rowcount":
-                # Get the rowcount from the metadata if possible, otherwise
-                # count.
-                if b"lsst::arrow::rowcount" in schema.metadata:
-                    return int(schema.metadata[b"lsst::arrow::rowcount"])
-
-                temp_table = pq.read_table(
-                    handle,
-                    columns=[schema.names[0]],
-                    use_threads=False,
-                    use_pandas_metadata=False,
-                    schema=schema,
-                )
-                return temp_table.num_rows
+                # The number in the metadata of the schema can be from before
+                # rows were added.
+                return pq.read_metadata(handle).num_rows
 
             par_columns = None
             strip_astropy_meta_yaml = True
@@ -394,7 +385,25 @@ def arrow_to_numpy_dict(arrow_table: pa.Table) -> dict[str, np.ndarray]:
     for name in schema.names:
         t = schema.field(name).type
 
-        if arrow_table[name].null_count == 0:
+        if (
+            isinstance(t, pa.FixedSizeListType)
+            and not pa.types.is_nested(t.value_type)
+            and arrow_table[name].null_count == 0
+        ):
+            # Convert all the elements at once and not list by list.
+            elements = pa.chunked_array(
+                [chunk.flatten() for chunk in arrow_table[name].chunks], type=t.value_type
+            )
+            element_table = pa.table({name: elements})
+            col: Any = arrow_to_numpy_dict(element_table)[name]
+            shape = _multidim_shape_from_metadata(metadata, t.list_size, name)
+            col = col.reshape((len(arrow_table), *shape))
+            if not col.flags.writeable:
+                # This is a view of the memory of the Arrow table.
+                col = col.copy()
+            numpy_dict[name] = col
+            continue
+        elif arrow_table[name].null_count == 0:
             # Regular non-masked column
             col = arrow_table[name].to_numpy()
         else:
@@ -422,7 +431,13 @@ def arrow_to_numpy_dict(arrow_table: pa.Table) -> dict[str, np.ndarray]:
             )
 
         if _is_string(t) or _is_binary(t):
-            col = col.astype(_arrow_string_to_numpy_dtype(schema, name, col))
+            dtype = _arrow_string_to_numpy_dtype(schema, name, col)
+            # The length in the metadata can be from before rows were added.
+            measure = pc.utf8_length if _is_string(t) else pc.binary_length
+            longest = pc.max(measure(arrow_table[name])).as_py() or 0
+            if longest > int(dtype.lstrip("|US")):
+                dtype = f"{dtype.rstrip('0123456789')}{longest}"
+            col = col.astype(dtype)
         elif isinstance(t, pa.FixedSizeListType):
             if len(col) > 0:
                 col = np.stack(col)
@@ -738,7 +753,8 @@ def pandas_to_arrow(dataframe: pd.DataFrame, default_length: int = 10) -> pa.Tab
     for name in arrow_table.column_names:
         if not name.startswith("__") and arrow_table[name].type == pa.string():
             if len(arrow_table[name]) > 0:
-                strlen = max(len(row.as_py()) for row in arrow_table[name] if row.is_valid)
+                # The result is null if all the strings are null.
+                strlen = pc.max(pc.utf8_length(arrow_table[name])).as_py() or 0
             else:
                 strlen = default_length
             md[f"lsst::arrow::len::{name}".encode()] = str(strlen)
@@ -1540,12 +1556,25 @@ def _numpy_style_arrays_to_arrow_arrays(
         dt = dtype[name]
         val: Any
         if len(dt.shape) > 0:
-            if rowcount > 0:
-                val = np.split(np_style_arrays[name].ravel(), rowcount)
-            else:
-                val = []
+            arrow_type = schema.field(name).type
+            if arrow_type.list_size == 0:
+                # The number of rows does not follow from the elements.
+                arrow_arrays.append(pa.array([[]] * rowcount, type=arrow_type))
+                continue
+            column = np_style_arrays[name]
+            mask = np.ma.getmaskarray(column).ravel() if np.ma.isMaskedArray(column) else None
+            flat = np.asarray(column).ravel()
+            if not flat.dtype.isnative:
+                flat = flat.astype(flat.dtype.newbyteorder("="))
+            elements = pa.array(flat, type=arrow_type.value_type, mask=mask)
+            arrow_arrays.append(pa.FixedSizeListArray.from_arrays(elements, type=arrow_type))
+            continue
         else:
             val = np_style_arrays[name]
+            if dt.type == np.datetime64 and np.datetime_data(dt)[0] == "D":
+                # pyarrow reads an array of days as 32-bit integers, and then
+                # fills a timestamp array with wrong values.
+                val = val.astype("datetime64[us]")
 
         try:
             arrow_arrays.append(pa.array(val, type=schema.field(name).type))

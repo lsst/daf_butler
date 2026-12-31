@@ -34,6 +34,7 @@ import unittest.mock
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from operator import attrgetter
+from typing import Any
 from uuid import UUID
 
 import astropy.coordinates
@@ -58,6 +59,7 @@ from ..direct_query_driver import DirectQueryDriver
 from ..queries import DimensionRecordQueryResults, Query
 from ..queries.tree import Predicate
 from ..registry import NoDefaultCollectionError, RegistryDefaults
+from ..registry.expand_data_ids import expand_data_ids
 from .utils import TestCaseMixin
 
 # Simplified tuples of the detector records we'll frequently be querying for.
@@ -1528,6 +1530,20 @@ class ButlerQueryTests(ABC, TestCaseMixin):
             next(iterator)
         with self.assertRaisesRegex(RuntimeError, "Cannot continue query result iteration"):
             list(iterator)
+        # A server-side cursor is only used if there can be more than one page.
+        for limit in (1, 2, 3, None):
+            with self.subTest(limit=limit), butler.query() as query:
+                results = query.dimension_records("detector").order_by("detector").limit(limit)
+                expected = [1, 2, 3, 4][:limit]
+                if isinstance(query._driver, DirectQueryDriver):
+                    query._driver._raw_page_size = 2
+                    db = query._driver.db
+                    with unittest.mock.patch.object(db, "query", wraps=db.query) as db_query:
+                        self.assertEqual([record.id for record in results], expected)
+                    options = db_query.call_args.kwargs.get("execution_options") or {}
+                    self.assertEqual("yield_per" in options, limit is None or limit > 2)
+                else:
+                    self.assertEqual([record.id for record in results], expected)
 
     def test_column_expressions(self) -> None:
         """Test queries with a wide variant of column expressions."""
@@ -2208,6 +2224,57 @@ class ButlerQueryTests(ABC, TestCaseMixin):
                     ("87f3e68d-258d-41b7-8ea5-edf3557ccb30", "Cam1/calibs"),
                 ],
             )
+
+    def test_unbounded_validity_range_queries(self) -> None:
+        """Test comparing the bounds of calibration validity ranges that have
+        no beginning or no end with a time.
+        """
+        butler = self.make_butler("base.yaml", "datasets.yaml")
+        t1 = astropy.time.Time("2020-01-01T01:00:00", format="isot", scale="tai")
+        t2 = astropy.time.Time("2020-01-01T02:00:00", format="isot", scale="tai")
+        t3 = astropy.time.Time("2020-01-01T03:00:00", format="isot", scale="tai")
+        collection = "Cam1/calibs"
+        butler.collections.register(collection, type=CollectionType.CALIBRATION)
+        validity_ranges = {
+            1: Timespan(t1, t2),
+            2: Timespan(t2, None),
+            3: Timespan(None, t2),
+        }
+        for detector, timespan in validity_ranges.items():
+            ref = butler.find_dataset("bias", instrument="Cam1", detector=detector, collections="imported_g")
+            assert ref is not None
+            butler.registry.certify(collection, [ref], timespan)
+
+        def query_detectors(where: str = "", time: Any = None, order_by: str = "detector") -> list[int | str]:
+            with butler.query() as q:
+                q = q.join_dataset_search("bias", [collection])
+                q = q.where(where, bind={"t": time}) if where else q
+                rows = q.general(
+                    ["detector"], dataset_fields={"bias": {"timespan"}}, find_first=False
+                ).order_by(order_by)
+                return [data_id["detector"] for data_id, _, _ in rows.iter_tuples()]
+
+        self.assertEqual(query_detectors("bias.timespan.end > t", t3), [2])
+        self.assertEqual(query_detectors("bias.timespan.end > t", t1), [1, 2, 3])
+        self.assertEqual(query_detectors("bias.timespan.end <= t", t3), [1, 3])
+        self.assertEqual(query_detectors("bias.timespan.begin < t", t1), [3])
+        self.assertEqual(query_detectors("bias.timespan.begin >= t", t1), [1, 2])
+        self.assertEqual(query_detectors(order_by="-bias.timespan.end")[0], 2)
+        self.assertEqual(query_detectors(order_by="bias.timespan.begin"), [3, 1, 2])
+
+    def test_expand_data_ids_from_iterator(self) -> None:
+        """Test that data IDs from an iterator are expanded like those from a
+        list.
+        """
+        butler = self.make_butler("base.yaml")
+        data_ids = [
+            DataCoordinate.standardize(instrument="Cam1", detector=n, universe=butler.dimensions)
+            for n in (1, 2)
+        ]
+        expanded = expand_data_ids(iter(data_ids), butler.dimensions, butler.query, None)
+        self.assertEqual(expanded, data_ids)
+        for data_id in expanded:
+            self.assertTrue(data_id.hasRecords())
 
     def test_collection_query_info(self) -> None:
         butler = self.make_butler("base.yaml", "datasets.yaml")

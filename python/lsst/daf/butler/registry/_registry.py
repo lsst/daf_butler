@@ -829,7 +829,7 @@ class Registry(ABC):
         lsst.daf.butler.registry.ConflictingDefinitionError
             Raised if the collection already contains a different dataset with
             the same `DatasetType` and data ID and an overlapping validity
-            range.
+            range, or if ``refs`` contains two such datasets.
         lsst.daf.butler.registry.CollectionTypeError
             Raised if ``collection`` is not a `~CollectionType.CALIBRATION`
             collection or if one or more datasets are of a dataset type for

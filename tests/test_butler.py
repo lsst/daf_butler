@@ -29,6 +29,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -46,7 +47,6 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import astropy.time
-from sqlalchemy.exc import IntegrityError
 
 from lsst.daf.butler import (
     Butler,
@@ -66,6 +66,7 @@ from lsst.daf.butler import (
     FileDataset,
     NoDefaultCollectionError,
     StorageClassFactory,
+    Timespan,
     ValidationError,
     script,
 )
@@ -372,7 +373,7 @@ class ButlerPutGetTests(TestCaseMixin):
                             # would work because it knows they are the same
                             # file).
                             transferred = butler.retrieveArtifacts(
-                                [ref], destination, preserve_path=preserve_path, transfer="copy"
+                                iter([ref]), destination, preserve_path=preserve_path, transfer="copy"
                             )
                             self.assertGreater(len(transferred), 0)
                             artifacts = list(ResourcePath.findFileResources([destination]))
@@ -1060,7 +1061,7 @@ class ButlerTests(ButlerPutGetTests):
 
         # Retrieve a Zip file.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
-            zip = butler.retrieve_artifacts_zip(refs, destination=tmpdir)
+            zip = butler.retrieve_artifacts_zip(iter(refs), destination=tmpdir)
 
             # Ingest will fail.
             with self.assertRaises(ConflictingDefinitionError):
@@ -1086,12 +1087,14 @@ class ButlerTests(ButlerPutGetTests):
             new_butler = Butler.from_config(new_butler_cfg, writeable=True)
             self.enterContext(new_butler)
 
+            # Dry run should work without any changes.
+            new_butler.ingest_zip(zip, transfer="copy", dry_run=True)
+            self.assertEqual(list(new_butler.collections.query("*")), [])
+            self.assertEqual(list(new_butler.registry.queryDatasetTypes()), [])
+
             # This will fail since dimensions records are missing.
             with self.assertRaises(ConflictingDefinitionError):
                 new_butler.ingest_zip(zip, transfer="copy")
-
-            # Dry run should work.
-            new_butler.ingest_zip(zip, transfer="copy", dry_run=True)
 
             new_butler.ingest_zip(zip, transfer="copy", transfer_dimensions=True)
             self.assertTrue(butler.exists(refs[0]))
@@ -1116,6 +1119,37 @@ class ButlerTests(ButlerPutGetTests):
 
         with self.assertRaises(ValueError):
             butler.retrieve_artifacts_zip([], destination=".")
+
+    def test_transfer_from_direct_zip(self) -> None:
+        """Transfer datasets of a Zip file that is outside the source."""
+        butler, dataset_type = self.create_butler(
+            run=self.default_run, storageClass="StructuredData", datasetTypeName="metrics"
+        )
+        metric = makeExampleMetrics()
+        refs = [
+            butler.put(metric, dataset_type, instrument="DummyCamComp", visit=visit)
+            for visit in (423, 424, 425)
+        ]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            zip = butler.retrieve_artifacts_zip(refs, destination=tmpdir)
+            repos = []
+            for name in ("source", "target"):
+                config = make_repo_for_test(os.path.join(tmpdir, name))
+                repos.append(self.enterContext(Butler.from_config(config, writeable=True)))
+            source, target = repos
+            source.ingest_zip(zip, transfer="direct", transfer_dimensions=True)
+
+            transferred = target.transfer_from(
+                source, refs, transfer="copy", register_dataset_types=True, transfer_dimensions=True
+            )
+            self.assertEqual(len(transferred), len(refs))
+            for ref in refs:
+                self.assertEqual(target.get(ref), metric)
+
+            # There is one copy of the file, and it is inside the target.
+            files = {target.getURI(ref).replace(fragment="") for ref in refs}
+            self.assertEqual(len(files), 1)
+            self.assertNotEqual(files, {source.getURI(refs[0]).replace(fragment="")})
 
     def testIngest(self) -> None:
         butler = self.create_empty_butler(run=self.default_run)
@@ -1287,6 +1321,12 @@ class ButlerTests(ButlerPutGetTests):
         self.assertTrue(butler.exists(datasetTypeName, dataId2))
         multi2b = butler.get(datasetTypeName, dataId2)
         self.assertEqual(multi2, multi2b)
+
+        # Ingest the same file again, for which only one dataset is known.
+        partial = FileDataset(path=metricFile, refs=refs, formatter=MultiDetectorFormatter)
+        butler.ingest(partial, transfer="copy", skip_existing=True)
+        self.assertEqual(butler.get(datasetTypeName, dataId1), multi1)
+        self.assertEqual(butler.get(datasetTypeName, dataId2), multi2)
 
         # Ensure we can ingest 0 datasets
         datasets = []
@@ -1612,6 +1652,25 @@ class ButlerTests(ButlerPutGetTests):
         # instance.
         hex_ref = reader_butler.get_dataset(put_ref.id.hex)
         self.assertEqual(hex_ref.id, put_ref.id)
+
+    def testSharedCalibsTableCaching(self) -> None:
+        """Test that calibrations still work after a look at a dataset type
+        with the same dimensions that another butler has registered.
+        """
+        butler = self.create_empty_butler(run=self.default_run)
+        writer_butler = self.create_empty_butler(run=self.default_run)
+        dimensions = butler.dimensions.conform(["instrument"])
+        calibration = DatasetType("calibration", dimensions, "int", isCalibration=True)
+        butler.registry.registerDatasetType(calibration)
+        butler.registry.insertDimensionData("instrument", {"name": "DummyCamComp"})
+        butler.collections.register("calib", CollectionType.CALIBRATION)
+        ref = butler.put(1, calibration, instrument="DummyCamComp")
+        # Fill the cache before the other dataset type exists.
+        list(butler.registry.queryDatasetTypes())
+        writer_butler.registry.registerDatasetType(DatasetType("later", dimensions, "int"))
+        self.assertEqual(butler.get_dataset_type("later").dimensions, dimensions)
+        butler.registry.certify("calib", [ref], Timespan(None, None))
+        self.assertEqual(butler.query_datasets(calibration, "calib", find_first=False), [ref])
 
     def testCollectionChainRedefine(self):
         butler = self._setup_to_test_collection_chain()
@@ -1965,6 +2024,42 @@ class FileDatastoreButlerTests(ButlerTests):
         with self.assertRaises(FileTemplateValidationError):
             butler.put(metric, "metric3", dataId1)
 
+    def testRetrieveSameFileNames(self) -> None:
+        """Test retrieval of artifacts that differ only in the directory."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            root = ResourcePath(tmpdir, forceDirectory=True)
+            self._check_retrieve_same_file_names(root, root)
+
+    def _check_retrieve_same_file_names(self, source: ResourcePath, root: ResourcePath) -> None:
+        """Test retrieval of artifacts that differ only in the directory.
+
+        Parameters
+        ----------
+        source : `lsst.resources.ResourcePath`
+            Directory for the files to ingest.
+        root : `lsst.resources.ResourcePath`
+            Local directory for the retrieved artifacts.
+        """
+        butler, dataset_type = self.create_butler(self.default_run, "StructuredDataDictYaml", "metrics")
+        datasets = []
+        for visit in (423, 424):
+            path = source.join(f"in{visit}/same.yaml")
+            path.write(f"visit: {visit}\n".encode())
+            data_id = butler.registry.expandDataId(instrument="DummyCamComp", visit=visit)
+            ref = DatasetRef(dataset_type, data_id, run=self.default_run)
+            datasets.append(FileDataset(path, ref))
+        butler.ingest(*datasets, transfer="direct")
+        refs = [dataset.refs[0] for dataset in datasets]
+
+        with self.assertRaisesRegex(FileExistsError, "More than one of the requested artifacts"):
+            butler.retrieveArtifacts(refs, root.join("out/"), preserve_path=False, overwrite=True)
+
+        zip_file = butler.retrieve_artifacts_zip(refs, root)
+        butler.pruneDatasets(refs, purge=True, unstore=True)
+        butler.ingest_zip(zip_file, transfer="copy")
+        for ref in refs:
+            self.assertEqual(butler.get(ref), {"visit": ref.dataId["visit"]})
+
     def testImportExport(self) -> None:
         # Run put/get tests just to create and populate a repo.
         storageClass = self.storageClassFactory.getStorageClass("StructuredDataNoComponents")
@@ -2077,9 +2172,12 @@ class FileDatastoreButlerTests(ButlerTests):
         with self.assertRaises(TypeError):
             butler.removeRuns(["Chain"])
 
-        # Remove without unlinking from chain should fail.
-        with self.assertRaises(IntegrityError):
-            butler.removeRuns([run1])
+        # Remove without unlinking from chain should fail, before any dataset
+        # is removed.
+        with self.assertRaisesRegex(OrphanedRecordError, "run1 in Chain"):
+            butler.removeRuns([run2, run1])
+        self.assertEqual(butler.get(ref1), metric)
+        self.assertEqual(butler.get(ref2), metric)
 
         # Remove from both runs. No longer use unstore parameter since it
         # always purges.
@@ -2142,7 +2240,7 @@ class FileDatastoreButlerTests(ButlerTests):
         for ref, stored in many_stored.items():
             self.assertTrue(stored, f"Ref {ref} should be stored")
 
-        many_exists = butler._exists_many([ref1, ref2, ref3])
+        many_exists = butler._exists_many(ref for ref in (ref1, ref2, ref3))
         for ref, exists in many_exists.items():
             self.assertTrue(exists, f"Checking ref {ref} exists.")
             self.assertEqual(exists, DatasetExistence.VERIFIED, f"Ref {ref} should be stored")
@@ -2290,7 +2388,7 @@ class FileDatastoreButlerTests(ButlerTests):
             # Simulate execution butler setup by deleting the datastore
             # record but keeping the file around and trusting.
             butler._datastore.trustGetRequest = True
-            uris = butler.get_many_uris([ref2, ref3])
+            uris = butler.get_many_uris(iter([ref2, ref3]))
             uri2 = uris[ref2].primaryURI
             uri3 = uris[ref3].primaryURI
             self.assertTrue(uri2.exists())
@@ -2701,6 +2799,9 @@ class InMemoryDatastoreButlerTestCase(ButlerTests, unittest.TestCase):
     registryStr = "/gen3.sqlite3"
 
     def testIngest(self) -> None:
+        pass
+
+    def test_transfer_from_direct_zip(self) -> None:
         pass
 
     def test_ingest_zip(self) -> None:
@@ -3281,6 +3382,59 @@ class PosixDatastoreTransfers(DatastoreTransfers, unittest.TestCase):
         self.assertEqual(self.target_butler.get(ref), 123)
         self.assertEqual(self.source_butler.getURI(ref), self.target_butler.getURI(ref))
 
+    def testSharedArtifacts(self) -> None:
+        """Test transfer and export of datasets that share an artifact."""
+        self.create_butlers()
+        source, target = self.source_butler, self.target_butler
+        visits = (1, 2, 3)
+        shared = {"instrument": "Cam", "physical_filter": "r1", "day_obs": 20260101}
+        source.registry.insertDimensionData("instrument", {"name": "Cam"})
+        source.registry.insertDimensionData(
+            "physical_filter", {"instrument": "Cam", "name": "r1", "band": "r"}
+        )
+        source.registry.insertDimensionData("day_obs", {"instrument": "Cam", "id": 20260101})
+        source.registry.insertDimensionData("visit", *[dict(shared, id=i, name=str(i)) for i in visits])
+        dataset_type = DatasetType(
+            "shared", ["instrument", "visit"], "StructuredDataDictYaml", universe=source.dimensions
+        )
+        source.registry.registerDatasetType(dataset_type)
+        data_ids = [source.registry.expandDataId(instrument="Cam", visit=i) for i in visits]
+        for ingest, transfer in itertools.product(("copy", "direct", "zip", "direct zip"), ("copy", "auto")):
+            run = f"{ingest}/{transfer}".replace(" ", "_")
+            source.collections.register(run)
+            with self.subTest(run=run), safeTestTempDir(TESTDIR) as root:
+                if "zip" in ingest:
+                    refs = [source.put({"id": i}, dataset_type, data_ids[i - 1], run=run) for i in visits]
+                    zip_file = source.retrieve_artifacts_zip(refs, root)
+                    source.pruneDatasets(refs, purge=True, unstore=True)
+                    source.ingest_zip(zip_file, transfer="direct" if ingest == "direct zip" else "copy")
+                    expected = [{"id": i} for i in visits]
+                else:
+                    path = ResourcePath(root, forceDirectory=True).join("shared.yaml")
+                    path.write(b"id: 0")
+                    refs = [DatasetRef(dataset_type, data_id, run=run) for data_id in data_ids]
+                    source.ingest(FileDataset(path, refs), transfer=ingest)
+                    expected = [{"id": 0}] * len(refs)
+
+                target.transfer_from(
+                    source, refs, transfer=transfer, register_dataset_types=True, transfer_dimensions=True
+                )
+                self.assertEqual([target.get(ref) for ref in refs], expected)
+                self.assertEqual(len({target.getURI(ref).replace(fragment="") for ref in refs}), 1)
+
+                if "zip" in ingest:
+                    # An import could not find the members.
+                    with (
+                        self.assertRaisesRegex(NotImplementedError, "zip file"),
+                        source.export(directory=root, format="yaml", transfer="copy") as export,
+                    ):
+                        export.saveDatasets(refs)
+                    with source.export(directory=root, format="yaml", transfer="direct") as export:
+                        export.saveDatasets(refs)
+                else:
+                    with source.export(directory=root, format="yaml", transfer="copy") as export:
+                        export.saveDatasets(refs)
+
     def testAbsoluteURITransferDirect(self) -> None:
         """Test transfer using an absolute URI."""
         self._absolute_transfer("auto")
@@ -3645,6 +3799,14 @@ class ButlerServerTests(FileDatastoreButlerTests):
         # The Butler server instance is configured with different file naming
         # templates than this test is expecting.
         pass
+
+    def testRetrieveSameFileNames(self) -> None:
+        # The server can only give access to files in an object store.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            self._check_retrieve_same_file_names(
+                ResourcePath("s3://immutable-bucket/", forceDirectory=True),
+                ResourcePath(tmpdir, forceDirectory=True),
+            )
 
 
 @unittest.skipIf(not butler_server_is_available, butler_server_import_error)

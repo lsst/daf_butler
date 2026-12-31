@@ -138,6 +138,12 @@ class DirectButlerCollections(ButlerCollections):
         if include_doc:
             docs = self._registry._managers.collections.get_docs(record.key for record in records)
 
+        all_parents: Mapping[Any, Set[str]] = {}
+        if include_parents:
+            all_parents = self._registry._managers.collections.get_parent_chains(
+                record.key for record in records
+            )
+
         for record in records:
             doc = docs.get(record.key, "")
             children: tuple[str, ...] = tuple()
@@ -146,9 +152,7 @@ class DirectButlerCollections(ButlerCollections):
                 children = tuple(record.children)
             parents: frozenset[str] | None = None
             if include_parents:
-                # TODO: This is non-vectorized, so expensive to do in a
-                # loop.
-                parents = frozenset(self._registry.getCollectionParentChains(record.name))
+                parents = frozenset(all_parents.get(record.key, ()))
             dataset_types: Set[str] | None = None
             if summary := summaries.get(record.key):
                 dataset_types = frozenset([dt.name for dt in summary.dataset_types])

@@ -32,6 +32,7 @@ import unittest
 from astropy.time import Time
 
 from lsst.daf.butler import ddl, time_utils
+from lsst.sphgeom import HtmPixelization
 
 
 class AstropyTimeNsecTaiTestCase(unittest.TestCase):
@@ -84,6 +85,28 @@ class AstropyTimeNsecTaiTestCase(unittest.TestCase):
             value = self.decor.process_bind_param(atime, self.dialect)
             value = self.decor.process_result_value(value, self.dialect)
             self.assertTrue(time_utils.TimeConverter().times_equal(atime, value))
+
+    def test_nanoseconds(self):
+        """Test that a time that is already in nanoseconds is not changed."""
+        self.assertEqual(
+            self.decor.process_bind_param(1234567890123456789, self.dialect), 1234567890123456789
+        )
+        with self.assertRaises(TypeError):
+            self.decor.process_bind_param("2020-01-01", self.dialect)
+
+
+class Base64RegionTestCase(unittest.TestCase):
+    """A test case for the Base64Region class."""
+
+    def test_repeated_region(self):
+        """Test that the same text is decoded only once."""
+        decor = ddl.Base64Region()
+        region = HtmPixelization(7).pixel(253954)
+        value = decor.process_bind_param(region, None)
+        first = decor.process_result_value(value, None)
+        self.assertEqual(first, region)
+        self.assertIs(decor.process_result_value(value, None), first)
+        self.assertIsNone(decor.process_result_value(None, None))
 
 
 if __name__ == "__main__":

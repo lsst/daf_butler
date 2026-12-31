@@ -129,22 +129,20 @@ def _find_children_to_pop(butler: Butler, parent: str, children: Iterable[str]) 
 
         def convert_index(i: int) -> int:
             """Convert negative index to positive."""
-            if i >= 0:
-                return i
-            return n_current + i
+            if not -n_current <= i < n_current:
+                raise IndexError(
+                    f"Index {i} is out of range.  Parent collection {parent} has {n_current} children."
+                )
+            return i % n_current
 
         # For this mode the children should be integers.
         # Convert negative integers to positive ones to allow
         # sorting.
         indices = [convert_index(int(child)) for child in children]
-    else:
+    elif current:
         # Nothing specified, pop from the front of the chain.
         indices = [0]
-
-    for index in indices:
-        if index >= n_current:
-            raise IndexError(
-                f"Index {index} is out of range.  Parent collection {parent} has {n_current} children."
-            )
+    else:
+        raise IndexError(f"Parent collection {parent} has no children.")
 
     return [current[i] for i in indices]

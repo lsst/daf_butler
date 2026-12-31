@@ -26,6 +26,7 @@ from ....dimensions import DataCoordinate, DimensionGroup, DimensionUniverse
 from ....direct_query_driver import SqlJoinsBuilder, SqlSelectBuilder  # new query system, server+direct only
 from ....queries import QueryFactoryFunction
 from ....queries import tree as qt  # new query system, both clients + server
+from ....time_utils import TimeConverter
 from ..._caching_context import CachingContext
 from ..._collection_summary import CollectionSummary
 from ..._exceptions import ConflictingDefinitionError, OrphanedRecordError
@@ -683,7 +684,13 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         record = self._fetch_dataset_type_record(name)
         if record is not None:
             self._cache.add(record.dataset_type, record.dataset_type_id)
-            tables = record.make_dynamic_tables()
+            # Other dataset types with these dimensions share the tables, and
+            # they may need the calibs table even if this one does not.
+            cached_tables = self._cache.get_by_dimensions(record.dataset_type.dimensions)
+            if cached_tables is None:
+                tables = record.make_dynamic_tables()
+            else:
+                tables = record.update_dynamic_tables(cached_tables)
             self._cache.add_by_dimensions(record.dataset_type.dimensions, tables)
             return _DatasetRecordStorage(record.dataset_type, record.dataset_type_id, tables)
         raise MissingDatasetTypeError(f"Dataset type {name!r} does not exist.")
@@ -740,11 +747,11 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         # Current timestamp, type depends on schema version. Use microsecond
         # precision for astropy time to keep things consistent with
         # TIMESTAMP(6) SQL type.
-        timestamp: datetime.datetime | astropy.time.Time
+        timestamp: datetime.datetime | int
         if self._use_astropy_ingest_date:
             # Astropy `now()` precision should be the same as `now()` which
-            # should mean microsecond.
-            timestamp = astropy.time.Time.now()
+            # should mean microsecond.  Convert it once and not in each row.
+            timestamp = TimeConverter().astropy_to_nsec(astropy.time.Time.now())
         else:
             timestamp = datetime.datetime.now(datetime.UTC)
 
@@ -824,7 +831,9 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         if self._use_astropy_ingest_date:
             # Astropy `now()` precision should be the same as `now()` which
             # should mean microsecond.
-            timestamp = sqlalchemy.sql.literal(astropy.time.Time.now(), type_=ddl.AstropyTimeNsecTai)
+            timestamp = sqlalchemy.sql.literal(
+                TimeConverter().astropy_to_nsec(astropy.time.Time.now()), type_=ddl.AstropyTimeNsecTai
+            )
         else:
             timestamp = sqlalchemy.sql.literal(datetime.datetime.now(datetime.UTC))
         collection_fkey_name = self._collections.getCollectionForeignKeyName()
@@ -852,7 +861,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         dataset_type_storage: dict[str, _DatasetRecordStorage],
         tags_table: sqlalchemy.Table,
         tags_rows: list[dict[str, object]],
-        timestamp: sqlalchemy.BindParameter[astropy.time.Time | datetime.datetime],
+        timestamp: sqlalchemy.BindParameter[int | datetime.datetime],
     ) -> None:
         # We'll insert all new rows into a temporary table
         table_spec = makeTagTableSpec(dimensions, type(self._collections), constraints=False)
@@ -1025,7 +1034,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         dataset_type_storage: dict[str, _DatasetRecordStorage],
         tags_table: sqlalchemy.Table,
         tags_rows: list[dict[str, object]],
-        timestamp: sqlalchemy.BindParameter[astropy.time.Time | datetime.datetime],
+        timestamp: sqlalchemy.BindParameter[int | datetime.datetime],
     ) -> None:
         static_rows = [
             {
@@ -1129,16 +1138,22 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
             "dataset_type_id": storage.dataset_type_id,
         }
         rows = []
-        data_ids: set[DataCoordinate] | None = (
-            set() if not TimespanReprClass.hasExclusionConstraint() else None
-        )
+        # The check against the rows in the database can not find conflicts
+        # between the given datasets.
+        data_ids: dict[DataCoordinate, DatasetId] = {}
         summary = CollectionSummary()
         for dataset in summary.add_datasets_generator(datasets):
+            if (other_id := data_ids.get(dataset.dataId)) is not None and not timespan.isEmpty():
+                if other_id == dataset.id:
+                    continue
+                raise ConflictingDefinitionError(
+                    f"Cannot certify datasets {other_id} and {dataset.id} of type {dataset_type.name!r} into "
+                    f"{collection.name!r} for the same data ID {dataset.dataId} and range {timespan}."
+                )
+            data_ids[dataset.dataId] = dataset.id
             row = dict(proto_row, dataset_id=dataset.id, **dataset.dataId.required)
             TimespanReprClass.update(timespan, result=row)
             rows.append(row)
-            if data_ids is not None:
-                data_ids.add(dataset.dataId)
         if not rows:
             # Just in case an empty dataset collection is provided we want to
             # avoid adding dataset type to summary tables.
@@ -1173,8 +1188,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
             ):
                 # Query for any rows that would overlap this one.
                 with query_func() as query:
-                    if data_ids is not None:
-                        query = query.join_data_coordinates(data_ids)
+                    query = query.join_data_coordinates(data_ids)
                     timespan_column = query.expression_factory[dataset_type.name].timespan
                     result = query.datasets(dataset_type, collection.name, find_first=False).where(
                         timespan_column.overlaps(timespan)
@@ -1460,11 +1474,9 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
                 )
             elif run_collections_only:
                 # Once again we can avoid joining to the collection table by
-                # adding a CASE statement.
-                fields_provided["run"] = _create_case_expression_for_collections(
-                    collections, self._static.dataset.c[self._run_key_column]
-                )
-                need_static_table = True
+                # adding a CASE statement.  A dataset is in only one RUN
+                # collection, so the collection of the tags row is its run.
+                fields_provided["run"] = _create_case_expression_for_collections(collections, collection_col)
             else:
                 # Here we can't avoid a join to the collection table, because
                 # we might find a dataset via something other than its RUN

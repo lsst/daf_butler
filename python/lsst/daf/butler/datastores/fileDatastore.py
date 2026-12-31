@@ -592,14 +592,11 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 path = row["path"]
                 result[path].add(row["dataset_id"])
         if with_fragment:
-            # Do a query per prefix.
-            for path in with_fragment:
-                records = self._table.fetch(path=f"{path}#%")
-                for row in records:
-                    # Need to strip fragments before adding to dict.
-                    row_path = row["path"]
-                    artifact_path = row_path[: row_path.rfind("#")]
-                    result[artifact_path].add(row["dataset_id"])
+            for row in self._table.fetch_path_stems("path", with_fragment):
+                # Need to strip fragments before adding to dict.
+                row_path = row["path"]
+                artifact_path = row_path[: row_path.rfind("#")]
+                result[artifact_path].add(row["dataset_id"])
         return result
 
     def _registered_refs_per_artifact(self, pathInStore: ResourcePath) -> set[DatasetId]:
@@ -1902,6 +1899,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
 
         uris: dict[DatasetRef, DatasetRefURIs] = {}
 
+        refs = list(refs)
         records = self._get_stored_records_associated_with_refs(refs)
         records_keys = records.keys()
 
@@ -2152,7 +2150,9 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Sort to ensure that in many refs to one file situation the same
         # ref is used for any prefix that might be added.
         for ref in sorted(refs):
-            prefix = str(ref.id)[:8] + "-" if add_prefix else ""
+            # The first characters of a UUIDv7 are the same for all datasets
+            # made within a minute, so use all of them.
+            prefix = f"{ref.id}-" if add_prefix else ""
             for info in records[ref.id]:
                 location = info.file_location(self.locationFactory)
                 source_uri = location.uri
@@ -2170,6 +2170,11 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     target_uri = determine_destination_for_retrieved_artifact(
                         destination, location.pathInStore, preserve_path, prefix
                     )
+                    if target_uri in artifact_map:
+                        raise FileExistsError(
+                            f"More than one of the requested artifacts would be written to {target_uri}. "
+                            "Retrieve them separately or, if possible, with their full paths."
+                        )
                     to_transfer[cleaned_source_uri] = target_uri
                     artifact_map[target_uri] = ArtifactIndexInfo.from_single(info.to_simple(), ref.id)
                 else:
@@ -2635,12 +2640,14 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Context manager will empty trash iff we finish it without raising.
         # It will also automatically delete the relevant rows from the
         # trash table and the records table.
+        failed_ids: set[DatasetId] = set()
         with self.bridge.emptyTrash(
             self._table,
             record_class=StoredFileInfo,
             record_column="path",
             selected_ids=selected_ids,
             dry_run=dry_run,
+            failed_ids=failed_ids,
         ) as trash_data:
             # Removing the artifacts themselves requires that the files are
             # not also associated with refs that are not to be trashed.
@@ -2689,7 +2696,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     artifacts_to_keep = slow_artifacts_to_keep
 
             n_direct = 0
-            artifacts_to_delete: set[ResourcePath] = set()
+            artifacts_to_delete: defaultdict[ResourcePath, set[DatasetId]] = defaultdict(set)
             for ref, info in trashed_list:
                 # Should not happen for this implementation but need
                 # to keep mypy happy.
@@ -2710,7 +2717,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 # Strip fragment before storing since it is the artifact
                 # we are deleting and we do not want repeats for every member
                 # in a zip.
-                artifacts_to_delete.add(location.uri.replace(fragment=""))
+                artifacts_to_delete[location.uri.replace(fragment="")].add(ref.id)
 
             if n_direct > 0:
                 s = "s" if n_direct != 1 else ""
@@ -2749,7 +2756,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             # report that an attempt would be made to delete them. Never
             # report direct imports.
             if dry_run:
-                return artifacts_to_delete
+                return set(artifacts_to_delete)
 
             # Now remove the actual file artifacts.
             remove_result = ResourcePath.mremove(artifacts_to_delete, do_raise=False)
@@ -2765,20 +2772,18 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     removed.add(uri)
                 else:
                     exceptions.append(result.exception)
+                    failed_ids.update(artifacts_to_delete[uri])
 
             if exceptions:
                 s_err = "s" if len(exceptions) != 1 else ""
                 e = ExceptionGroup(f"Error{s_err} removing {len(exceptions)} artifact{s_err}", exceptions)
                 if ignore_errors:
-                    # Use a debug message here even though it's not
-                    # a good situation. In some cases this can be
-                    # caused by a race between user A and user B
-                    # and neither of them has permissions for the
-                    # other's files. Butler does not know about users
-                    # and trash has no idea what collections these
-                    # files were in (without guessing from a path).
-                    log.debug(
-                        "Encountered %d error%s removing %d artifact%s from datastore %s: %s",
+                    # The datasets stay in the trash, so that the files can
+                    # still be found and removed later, possibly by somebody
+                    # else who has permission to do so.
+                    log.warning(
+                        "Encountered %d error%s removing %d artifact%s from datastore %s. "
+                        "The files stay in the trash: %s",
                         len(exceptions),
                         s_err,
                         len(artifacts_to_delete),
@@ -2850,8 +2855,12 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Record each time we have done a "direct" transfer.
         direct_transfers = []
 
-        # Keep track of all the file transfers that are required.
-        from_to: list[tuple[ResourcePath, ResourcePath]] = []
+        # New locations of artifacts with absolute URIs.
+        new_locations: dict[ResourcePath, Location] = {}
+
+        # Keep track of all the file transfers that are required. Several
+        # datasets can share an artifact, which must be transferred only once.
+        from_to: dict[ResourcePath, ResourcePath] = {}
 
         # Now can transfer the artifacts
         log.verbose("Transferring artifacts")
@@ -2886,6 +2895,9 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     # (which is how execution butler currently runs)
                     pass
                 else:
+                    # The members of a zip file differ only in the fragment.
+                    fragment = source_location.uri.fragment
+                    source_uri = source_location.uri.replace(fragment="")
                     if target_location.pathInStore.isabs():
                         # Just because we can see the artifact when running
                         # the transfer doesn't mean it will be generally
@@ -2899,18 +2911,28 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                             # The user is explicitly requesting a transfer
                             # even for an absolute URI. This requires us to
                             # calculate the target path.
-                            template_ref = ref
-                            if info.component:
-                                template_ref = ref.makeComponentRef(info.component)
-                            target_location = self._calculate_ingested_datastore_name(
-                                source_location.uri,
-                                template_ref,
-                            )
-
-                            info = info.update(path=target_location.pathInStore.path)
+                            if source_uri not in new_locations:
+                                if fragment.startswith("zip-path="):
+                                    # Use the name that an ingest here would
+                                    # give it.
+                                    index = ZipIndex.from_zip_file(source_uri)
+                                    new_locations[source_uri] = self.locationFactory.fromPath(
+                                        index.calculate_zip_file_path_in_store()
+                                    )
+                                else:
+                                    template_ref = ref
+                                    if info.component:
+                                        template_ref = ref.makeComponentRef(info.component)
+                                    new_locations[source_uri] = self._calculate_ingested_datastore_name(
+                                        source_uri,
+                                        template_ref,
+                                    )
+                            target_location = new_locations[source_uri]
+                            new_path = target_location.pathInStore.path
+                            info = info.update(path=f"{new_path}#{fragment}" if fragment else new_path)
 
                     # Need to transfer it to the new location.
-                    from_to.append((source_location.uri, target_location.uri))
+                    from_to[source_uri] = target_location.uri.replace(fragment="")
 
                 artifacts.append((ref, info))
 
@@ -2927,7 +2949,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             with time_this(log, msg="Transferring datasets into datastore", level=VERBOSE):
                 ResourcePath.mtransfer(
                     transfer,
-                    from_to,
+                    from_to.items(),
                     overwrite=True,
                     transaction=self._transaction,
                 )
@@ -3101,6 +3123,10 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             # mypy needs the second test
             raise FileNotFoundError(f"Export location {directory} does not exist")
 
+        # Paths of the artifacts that have been exported. Several datasets can
+        # share an artifact.
+        exported: dict[ResourcePath, str] = {}
+
         progress = Progress("lsst.daf.butler.datastores.FileDatastore.export", level=logging.DEBUG)
         for ref in progress.wrap(refs, "Exporting dataset files"):
             fileLocations = self._get_dataset_locations_info(ref)
@@ -3110,6 +3136,17 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             if len(fileLocations) > 1:
                 raise NotImplementedError(f"Can not export disassembled datasets such as {ref}")
             location, storedFileInfo = fileLocations[0]
+
+            if location.uri.fragment.startswith("zip-path=") and not (
+                transfer == "direct" or (transfer is None and location.pathInStore.isabs())
+            ):
+                # An import gives each dataset a file of its own, so the
+                # member would be lost.
+                raise NotImplementedError(
+                    f"Can not export dataset {ref} in the zip file {location.uri}. Export it with "
+                    "transfer='direct', or copy it with Butler.retrieve_artifacts_zip and Butler.ingest_zip "
+                    "or with Butler.transfer_from."
+                )
 
             pathInStore = location.pathInStore.path
             if transfer is None:
@@ -3132,13 +3169,17 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 # 2. Allocate a new name in the local datastore and transfer
                 #    it.
                 # For now go with option 2
-                if location.pathInStore.isabs():
+                if storeUri in exported:
+                    pathInStore = exported[storeUri]
+                elif location.pathInStore.isabs():
                     template = self.templates.getTemplate(ref)
                     newURI = ResourcePath(template.format(ref), forceAbsolute=False, forceDirectory=False)
                     pathInStore = str(newURI.updatedExtension(location.pathInStore.getExtension()))
 
-                exportUri = directoryUri.join(pathInStore)
-                exportUri.transfer_from(storeUri, transfer=transfer)
+                if storeUri not in exported:
+                    exportUri = directoryUri.join(pathInStore)
+                    exportUri.transfer_from(storeUri, transfer=transfer)
+                    exported[storeUri] = pathInStore
 
             yield FileDataset(refs=[ref], path=pathInStore, formatter=storedFileInfo.formatter)
 

@@ -622,6 +622,23 @@ class CollectionManager(Generic[_Key], VersionedExtension):
         raise NotImplementedError()
 
     @abstractmethod
+    def get_parent_chains(self, keys: Iterable[_Key]) -> Mapping[_Key, set[str]]:
+        """Find all CHAINED collection names that directly contain each of the
+        given collections.
+
+        Parameters
+        ----------
+        keys : `~collections.abc.Iterable` [_Key]
+            Internal primary key values for the collections.
+
+        Returns
+        -------
+        names : `~collections.abc.Mapping` [_Key, `set` [`str`]]
+            Parent collection names for each collection that has any.
+        """
+        raise NotImplementedError()
+
+    @abstractmethod
     def update_chain(
         self,
         parent_collection_name: str,

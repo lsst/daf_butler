@@ -135,6 +135,25 @@ class OpaqueTableStorage(ABC):
         """
         raise NotImplementedError()
 
+    def fetch_path_stems(self, name: str, stems: Iterable[str]) -> Iterator[Mapping[Any, Any]]:
+        """Fetch the rows with a value that is one of the stems, followed by a
+        "#" and any fragment.
+
+        Parameters
+        ----------
+        name : `str`
+            Name of the column with the paths.
+        stems : `~collections.abc.Iterable` [ `str` ]
+            Paths without fragments.
+
+        Yields
+        ------
+        row : `dict`
+            Matching rows.
+        """
+        for stem in stems:
+            yield from self.fetch(**{name: f"{stem}#%"})
+
     @abstractmethod
     def fetch_batches(
         self,

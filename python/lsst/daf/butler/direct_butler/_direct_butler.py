@@ -89,6 +89,7 @@ from ..registry import (
     ConflictingDefinitionError,
     DataIdError,
     MissingDatasetTypeError,
+    OrphanedRecordError,
     RegistryDefaults,
     _RegistryFactory,
 )
@@ -1398,7 +1399,7 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         # Docstring inherited.
         outdir = ResourcePath(destination)
         artifact_map = self._datastore.retrieveArtifacts(
-            refs,
+            list(refs),
             outdir,
             transfer=transfer,
             preserve_path=preserve_path,
@@ -1469,6 +1470,7 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         full_check: bool = True,
     ) -> dict[DatasetRef, DatasetExistence]:
         # Docstring inherited.
+        refs = list(refs)
         existence = {ref: DatasetExistence.UNRECOGNIZED for ref in refs}
 
         # Check which refs exist in the registry.
@@ -1528,15 +1530,27 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
 
         with self._caching_context():
             # Get information about these RUNs.
-            collections_info = self.collections.query_info(names, include_parents=unlink_from_chains)
+            collections_info = self.collections.query_info(names, include_parents=True)
             for info in collections_info:
                 if info.type is not CollectionType.RUN:
                     raise TypeError(f"The collection type of '{info.name}' is {info.type.name}, not RUN.")
-                if unlink_from_chains:
-                    if info.parents is None:  # For mypy.
-                        raise AssertionError("Internal error: Collection parents required but not received")
-                    for parent in info.parents:
-                        parents_to_children[parent].add(info.name)
+                if info.parents is None:  # For mypy.
+                    raise AssertionError("Internal error: Collection parents required but not received")
+                for parent in info.parents:
+                    parents_to_children[parent].add(info.name)
+
+            # The datasets are deleted before the collections, so a RUN that
+            # can not be removed has to be found before anything is deleted.
+            if parents_to_children and not unlink_from_chains:
+                raise OrphanedRecordError(
+                    "RUN collections can not be removed because they are members of CHAINED collections: "
+                    + "; ".join(
+                        f"{', '.join(sorted(children))} in {parent}"
+                        for parent, children in sorted(parents_to_children.items())
+                    )
+                    + ". No datasets have been removed. Use unlink_from_chains=True to remove the RUN "
+                    "collections from their parents."
+                )
 
             # Update the names in case the query unexpectedly had a wildcard.
             names = [info.name for info in collections_info]
@@ -1556,9 +1570,9 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
 
         # Now can remove the actual RUN collection and unlink from chains.
         with self._registry.transaction():
-            # This will fail if caller is not unlinking from chains but the
-            # RUN is in a chain -- but we have already deleted all the datasets
-            # by this point.
+            # This will fail if a RUN was added to a chain after the parents
+            # were checked -- but we have already deleted all the datasets by
+            # this point.
             if unlink_from_chains:
                 # Use deterministic order for deletions to attempt to minimize
                 # risk of deadlocks for parallel deletes.
@@ -1762,11 +1776,12 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         # same order between different processes, to mitigate an issue
         # where Postgres can deadlock due to the unique index on collection
         # name. (See DM-47543).
-        runs = {ref.run for ref in refs}
-        for run in sorted(runs):
-            registered = self.collections.register(run)
-            if registered:
-                _LOG.verbose("Created RUN collection %s as part of zip ingest", run)
+        if not dry_run:
+            runs = {ref.run for ref in refs}
+            for run in sorted(runs):
+                registered = self.collections.register(run)
+                if registered:
+                    _LOG.verbose("Created RUN collection %s as part of zip ingest", run)
 
         progress = Progress("lsst.daf.butler.Butler.ingest", level=VERBOSE)
         import_info = self._prepare_ingest_file_datasets(
@@ -1876,12 +1891,13 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         _LOG.verbose("Ingesting %d file dataset%s.", len(datasets), "" if len(datasets) == 1 else "s")
         progress = Progress("lsst.daf.butler.Butler.ingest", level=VERBOSE)
 
-        new_datasets, existing_datasets = self._partition_datasets_by_known(datasets)
+        new_datasets, existing_datasets = self._partition_datasets_by_known(datasets, split=skip_existing)
         if existing_datasets:
             if skip_existing:
                 _LOG.info(
                     "Skipping %d datasets which already exist in the repository.", len(existing_datasets)
                 )
+                datasets = (*new_datasets, *existing_datasets)
             else:
                 raise ConflictingDefinitionError(
                     f"Datastore already contains {len(existing_datasets)} of the given datasets."
@@ -1929,11 +1945,14 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
                 ) from e
 
     def _partition_datasets_by_known(
-        self, datasets: Iterable[FileDataset]
+        self, datasets: Iterable[FileDataset], split: bool = False
     ) -> tuple[list[FileDataset], list[FileDataset]]:
         """Divides the given `FileDataset` objects into two groups: those for
         which the Datastore already has an entry, and those for which it does
         not.
+
+        A file for which only some of the datasets are known counts as known,
+        or is divided into two `FileDataset` objects if ``split`` is `True`.
         """
         new_datasets = []
         existing_datasets = []
@@ -1942,10 +1961,15 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         known_refs = self._datastore.knows_these(refs)
 
         for dataset in datasets:
-            if any(known_refs[ref] for ref in dataset.refs):
-                existing_datasets.append(dataset)
-            else:
+            unknown = [ref for ref in dataset.refs if not known_refs[ref]]
+            if len(unknown) == len(dataset.refs):
                 new_datasets.append(dataset)
+            elif unknown and split:
+                known = [ref for ref in dataset.refs if known_refs[ref]]
+                new_datasets.append(FileDataset(dataset.path, unknown, formatter=dataset.formatter))
+                existing_datasets.append(FileDataset(dataset.path, known, formatter=dataset.formatter))
+            else:
+                existing_datasets.append(dataset)
 
         return new_datasets, existing_datasets
 

@@ -848,7 +848,11 @@ class DimensionDataAttacher:
                         "missing at least one record."
                     )
 
-        return [r.data_id.expanded(r.done) for r in records]
+        # Records that are not in the database are represented by `None`.
+        return [
+            r.data_id.expanded({element: r.done.get(element) for element in dimensions.elements})
+            for r in records
+        ]
 
     def serialized(
         self, *, ignore: Iterable[str] = (), ignore_cached: bool = False, include_skypix: bool = False

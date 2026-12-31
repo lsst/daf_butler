@@ -164,6 +164,11 @@ class RemoteButlerRegistryTests(RegistryTests):
         # the client side.
         pass
 
+    def testOpaquePathStems(self):
+        # This tests an internal implementation detail that isn't exposed to
+        # the client side.
+        pass
+
     def testCollectionChainPrependConcurrency(self):
         # This tests an implementation detail that requires access to the
         # collection manager object.

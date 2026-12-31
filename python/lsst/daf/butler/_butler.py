@@ -1469,6 +1469,9 @@ class Butler(LimitedButler):  # numpydoc ignore=PR02
         TypeError
             Raised if one or more collections are not of type
             `~CollectionType.RUN`.
+        lsst.daf.butler.registry.OrphanedRecordError
+            Raised if ``unlink_from_chains`` is `False` and a chain still
+            refers to one of the collections. Nothing is removed in this case.
         """
         raise NotImplementedError()
 

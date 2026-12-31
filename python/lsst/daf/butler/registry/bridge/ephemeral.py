@@ -28,7 +28,7 @@ from __future__ import annotations
 
 __all__ = ("EphemeralDatastoreRegistryBridge",)
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Set
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -106,6 +106,7 @@ class EphemeralDatastoreRegistryBridge(DatastoreRegistryBridge):
         record_column: str | None = None,
         selected_ids: Collection[DatasetId] | None = None,
         dry_run: bool = False,
+        failed_ids: Set[DatasetId] = frozenset(),
     ) -> Iterator[tuple[Iterable[tuple[DatasetIdRef, StoredDatastoreItemInfo | None]], set[str] | None]]:
         # Docstring inherited from DatastoreRegistryBridge
         matches: Iterable[tuple[FakeDatasetRef, StoredDatastoreItemInfo | None]] = ()
@@ -131,6 +132,8 @@ class EphemeralDatastoreRegistryBridge(DatastoreRegistryBridge):
 
         if dry_run:
             return
+
+        trashed_ids = trashed_ids - failed_ids
 
         if isinstance(records_table, OpaqueTableStorage):
             # Remove the records entries

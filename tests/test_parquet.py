@@ -449,6 +449,18 @@ class ParquetFormatterDataFrameTestCase(unittest.TestCase):
         df2 = self.butler.get(self.datasetType, dataId={})
         self.assertTrue(df1.equals(df2))
 
+    def testSingleIndexDataFrameNullStrings(self):
+        """Test persisting a dataframe with a string column of nulls."""
+        df1 = pd.DataFrame({"a": np.arange(3), "s": pd.array([None] * 3, dtype="string")})
+        self.butler.put(df1, self.datasetType, dataId={})
+        df2 = self.butler.get(self.datasetType, dataId={})
+        self.assertTrue(df2["s"].isna().all())
+
+        # The length is the number of characters, not of bytes.
+        df1["s"] = pd.array(["a", "\u03b1\u03b2\u03b3", None], dtype="string")
+        metadata = pandas_to_arrow(df1).schema.metadata
+        self.assertEqual(metadata[b"lsst::arrow::len::s"], b"3")
+
     def testSingleIndexDataFrameAllEmptyStrings(self):
         """Test persisting a single index dataframe with an empty string
         column.
@@ -1018,6 +1030,20 @@ class ParquetFormatterArrowAstropyTestCase(unittest.TestCase):
         tab2 = self.butler.get(self.datasetType, dataId={})
         _checkAstropyTableEquality(tab1, tab2, has_bigendian=True)
 
+    def testAstropyTableMultidimMasked(self):
+        """Test that columns with arrays keep their masks."""
+        for dtype in ("f4", "i8", ">f8"):
+            with self.subTest(dtype=dtype):
+                values = np.arange(24, dtype=dtype).reshape((4, 2, 3))
+                tab1 = atable.Table({"index": np.arange(4)})
+                tab1["x"] = np.ma.masked_array(values, mask=(values % 5 == 1))
+                ref = self.butler.put(tab1, self.datasetType, dataId={})
+                tab2 = self.butler.get(ref)
+                self.assertEqual(tab2["x"].shape, (4, 2, 3))
+                np.testing.assert_array_equal(np.ma.getmaskarray(tab2["x"]), tab1["x"].mask)
+                np.testing.assert_array_equal(tab2["x"].compressed(), tab1["x"].compressed())
+                self.butler.pruneDatasets([ref], unstore=True, purge=True, disassociate=True)
+
     def testAstropyTableWithMetadata(self):
         tab1 = _makeSimpleAstropyTable(include_multidim=True)
 
@@ -1462,6 +1488,28 @@ class ParquetFormatterArrowNumpyTestCase(unittest.TestCase):
         self.assertNotEqual(schema2, schema)
 
     @unittest.skipUnless(pa is not None, "Cannot test arrow conversions without pyarrow.")
+    def testNumpyMultidimConversions(self):
+        """Test array columns with unusual shapes, and that the result can be
+        changed.
+        """
+        for shape in ((5, 0), (5, 1), (0, 3), (5, 2, 3)):
+            with self.subTest(shape=shape):
+                values = np.arange(np.prod(shape), dtype="f4").reshape(shape)
+                read = arrow_to_numpy_dict(numpy_dict_to_arrow({"index": np.arange(shape[0]), "x": values}))
+                np.testing.assert_array_equal(read["x"], values)
+                self.assertEqual(read["x"].dtype, values.dtype)
+                self.assertTrue(read["x"].flags.writeable)
+
+    def testNestedFixedSizeLists(self):
+        """Test reading lists of lists, which this package does not write."""
+        inner = pa.list_(pa.float64(), 2)
+        rows = [[[1.0, 2.0]], [[3.0, 4.0]]]
+        table = pa.table({"a": pa.array(rows, type=pa.list_(inner, 1))})
+        column = arrow_to_numpy_dict(table)["a"]
+        self.assertEqual(len(column), 2)
+        for value, row in zip(column, rows, strict=True):
+            np.testing.assert_array_equal(np.stack(value), row)
+
     def testNumpyDictConversions(self):
         tab1 = _makeSimpleNumpyTable(include_multidim=True)
 
@@ -1771,6 +1819,22 @@ class ParquetFormatterArrowTableTestCase(unittest.TestCase):
         self.assertEqual(tab1_astropy_arrow, tab1)
 
     @unittest.skipUnless(pd is not None, "Cannot test reading as a dataframe without pandas.")
+    def testConcatenatedArrowTable(self):
+        """The metadata of joined tables is that of the first table."""
+        tables = [
+            astropy_to_arrow(atable.Table({"s": strings, "b": [s.encode() for s in strings]}))
+            for strings in (["a", "bc"], ["defgh", "i", "jklmnopqr"])
+        ]
+        self.butler.put(pa.concat_tables(tables), self.datasetType, dataId={})
+
+        expected = ["a", "bc", "defgh", "i", "jklmnopqr"]
+        for storage_class in ("ArrowAstropy", "ArrowNumpy", "ArrowNumpyDict"):
+            tab = self.butler.get(self.datasetType, dataId={}, storageClass=storage_class)
+            self.assertEqual(list(tab["s"]), expected)
+            self.assertEqual(np.asarray(tab["b"]).tolist(), [s.encode() for s in expected])
+        rowcount = self.butler.get(self.datasetType.componentTypeName("rowcount"), dataId={})
+        self.assertEqual(rowcount, len(expected))
+
     def testWriteArrowTableReadAsSingleIndexDataFrame(self):
         df1, allColumns = _makeSingleIndexDataFrame()
 
@@ -2026,6 +2090,14 @@ class ParquetFormatterArrowNumpyDictTestCase(unittest.TestCase):
             self.butler.get(self.datasetType, dataId={}, parameters={"columns": ["e"]})
 
     @unittest.skipUnless(pa is not None, "Cannot test reading as arrow without pyarrow.")
+    def testNumpyDictDates(self):
+        """Test dates without a time."""
+        dates = np.arange("2025-10-20", "2025-10-26", dtype="datetime64[D]")
+        dates[3] = np.datetime64("NaT")
+        self.butler.put({"date": dates}, self.datasetType, dataId={})
+        read = self.butler.get(self.datasetType, dataId={})["date"]
+        np.testing.assert_array_equal(np.ma.filled(read, np.datetime64("NaT")).astype(dates.dtype), dates)
+
     def testWriteNumpyDictReadAsArrowTable(self):
         tab1 = _makeSimpleNumpyTable(include_multidim=True)
         dict1 = _numpy_to_numpy_dict(tab1)

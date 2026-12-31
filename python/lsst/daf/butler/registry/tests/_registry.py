@@ -36,6 +36,7 @@ import itertools
 import re
 import time
 import unittest
+import unittest.mock
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict, namedtuple
@@ -76,6 +77,7 @@ from ..._storage_class import StorageClass
 from ..._timespan import Timespan
 from ...dimensions import DataCoordinate, DataCoordinateSet, DimensionUniverse, SkyPixDimension
 from ...direct_butler import DirectButler
+from ...time_utils import TimeConverter
 from .._collection_summary import CollectionSummary
 from .._config import RegistryConfig
 from .._exceptions import (
@@ -232,6 +234,53 @@ class RegistryTests(ABC):
         registry.deleteOpaqueData(table)
         self.assertEqual([], list(registry.fetchOpaqueData(table)))
 
+    def testOpaquePathStems(self):
+        """Test finding the rows of files that share a path before a
+        fragment.
+        """
+        registry = self.make_butler()._registry
+        table = "opaque_table_for_paths"
+        registry.registerOpaqueTable(
+            table,
+            spec=ddl.TableSpec(
+                fields=[
+                    ddl.FieldSpec("id", dtype=sqlalchemy.BigInteger, primaryKey=True),
+                    ddl.FieldSpec("path", dtype=sqlalchemy.String, length=64, nullable=False),
+                ],
+                indexes=[ddl.IndexSpec("path")],
+            ),
+        )
+        paths = [
+            "zips/a_1.zip#zip-path=x.yaml",
+            "zips/a_1.zip#zip-path=y.yaml",
+            "zips/aB1.zip#zip-path=x.yaml",
+            "zips/A_1.zip#zip-path=x.yaml",
+            "zips/a_1.zip.zip#zip-path=x.yaml",
+            "zips/a_1.zip",
+            "s3://bucket/zips/a_1.zip#zip-path=x.yaml",
+        ]
+        rows = [{"id": i, "path": path} for i, path in enumerate(paths)]
+        registry.insertOpaqueData(table, *rows)
+        storage = registry._managers.opaque[table]
+
+        def find(*stems: str) -> set[int]:
+            return {row["id"] for row in storage.fetch_path_stems("path", stems)}
+
+        self.assertEqual(find("zips/a_1.zip"), {0, 1})
+        self.assertEqual(find("zips/aB1.zip", "s3://bucket/zips/a_1.zip"), {2, 6})
+        self.assertEqual(find("zips/a%.zip"), set())
+        self.assertEqual(find(), set())
+        # More than fit in one query.
+        self.assertEqual(find(*(f"zips/{i}.zip" for i in range(2100)), "zips/A_1.zip"), {3})
+        # The index is used where the order of the strings is that of their
+        # bytes, which depends on the database for PostgreSQL.
+        if storage._db.dialect.name == "sqlite":
+            sql = next(storage._make_path_stem_queries("path", [f"zips/{i}.zip" for i in range(1000)]))
+            compiled = sql.compile(dialect=storage._db.dialect, compile_kwargs={"literal_binds": True})
+            with storage._db.query(sqlalchemy.text(f"EXPLAIN QUERY PLAN {compiled}")) as result:
+                plan = [row.detail for row in result.fetchall()]
+            self.assertFalse([step for step in plan if step.startswith("SCAN")], plan)
+
     def testDatasetType(self):
         """Tests for `SqlRegistry.registerDatasetType` and
         `SqlRegistry.getDatasetType`.
@@ -286,6 +335,23 @@ class RegistryTests(ABC):
             )
             with self.assertRaisesRegex(ValueError, "Incompatible dimension universe versions"):
                 registry.registerDatasetType(dataset_type)
+
+    def testIngestDateConversion(self):
+        """Test that the ingest date, which is the same for all datasets of a
+        call, is not converted for each of them.
+        """
+        butler = self.make_butler()
+        self.load_data(butler, "base.yaml")
+        registry = butler.registry
+        dataset_type = DatasetType("test_type", ["instrument", "detector"], "int", universe=butler.dimensions)
+        registry.registerDatasetType(dataset_type)
+        registry.registerRun("run")
+        data_ids = [{"instrument": "Cam1", "detector": n} for n in (1, 2, 3, 4)]
+        with unittest.mock.patch.object(
+            TimeConverter, "astropy_to_nsec", autospec=True, side_effect=TimeConverter.astropy_to_nsec
+        ) as convert:
+            registry.insertDatasets(dataset_type, data_ids, run="run")
+        self.assertLessEqual(convert.call_count, 1)
 
     def testDatasetTypeCache(self):
         """Test for dataset type cache update logic after a cache miss."""
@@ -390,6 +456,29 @@ class RegistryTests(ABC):
                     "purpose": "SCIENCE",
                 },
             )
+
+    def testSyncNaN(self):
+        """Test `SqlRegistry.syncDimensionData` for a record with NaN."""
+        butler = self.make_butler()
+        registry = butler.registry
+        registry.insertDimensionData("instrument", {"name": "Cam"})
+        registry.insertDimensionData("physical_filter", {"instrument": "Cam", "name": "r1", "band": "r"})
+        registry.insertDimensionData("day_obs", {"instrument": "Cam", "id": 20260101})
+        registry.insertDimensionData("group", {"instrument": "Cam", "name": "group"})
+        record = {
+            "instrument": "Cam",
+            "id": 1,
+            "obs_id": "one",
+            "physical_filter": "r1",
+            "day_obs": 20260101,
+            "group": "group",
+            "exposure_time": float("nan"),
+        }
+        self.assertTrue(registry.syncDimensionData("exposure", record))
+        self.assertFalse(registry.syncDimensionData("exposure", record))
+        self.assertFalse(registry.syncDimensionData("exposure", record, update=True))
+        with self.assertRaises(ConflictingDefinitionError):
+            registry.syncDimensionData("exposure", dict(record, exposure_time=30.0))
 
     @unittest.skipIf(np is None, "numpy not available.")
     def testNumpyDataId(self):
@@ -1048,6 +1137,21 @@ class RegistryTests(ABC):
         registry.setCollectionChain(chain2, [run2, chain1])
         self.assertEqual(registry.getCollectionParentChains(chain1), {chain2})
         self.assertEqual(registry.getCollectionParentChains(run2), {chain1, chain2})
+
+        parents = {tag1: {chain1}, run1: set(), run2: {chain1, chain2}, chain1: {chain2}, chain2: set()}
+        for names in ([run2, chain1], list(parents)):
+            infos = butler.collections.query_info(names, include_parents=True)
+            self.assertEqual({info.name: info.parents for info in infos}, {k: parents[k] for k in names})
+        if isinstance(butler, DirectButler):
+            # The parents of any number of collections need the same number of
+            # queries. A chain needs another one, for its children.
+            db = butler._registry._db
+            n_queries = []
+            for names in ([run2, chain1], list(parents)):
+                with unittest.mock.patch.object(db, "query", wraps=db.query) as query:
+                    butler.collections.query_info(names, include_parents=True)
+                n_queries.append(query.call_count)
+            self.assertEqual(n_queries[0], n_queries[1])
 
         if self.supportsCollectionRegex:
             # Query for collections matching a regex.
@@ -2615,6 +2719,9 @@ class RegistryTests(ABC):
             registry.certify(collection, [bias2b], Timespan(begin=t2, end=t5))
         with self.assertRaises(ConflictingDefinitionError):
             registry.certify(collection, [bias2b], Timespan(begin=t2, end=None))
+        # Two datasets with the same data ID conflict with each other, too.
+        with self.assertRaises(ConflictingDefinitionError):
+            registry.certify(collection, [bias3a, bias3b], Timespan(begin=t3, end=t4))
         # We should be able to certify 3a with a range overlapping that window,
         # because it's for a different detector.
         # We'll certify 3a over [t1, t3).
@@ -2877,7 +2984,15 @@ class RegistryTests(ABC):
         # datasetType-collection summary information will fire before the logic
         # we want to test below.  This is a good thing (it avoids the dreaded
         # NotImplementedError a bit more often) everywhere but here.
-        registry.certify(coll_calib, registry.queryDatasets("bias", collections=...), Timespan(None, None))
+        # There is more than one bias for some data IDs, so they need different
+        # validity ranges.
+        t1 = astropy.time.Time("2020-01-01T01:00:00", format="isot", scale="tai")
+        registry.certify(
+            coll_calib, registry.queryDatasets("bias", collections="imported_g"), Timespan(None, t1)
+        )
+        registry.certify(
+            coll_calib, registry.queryDatasets("bias", collections="imported_r"), Timespan(t1, None)
+        )
 
         coll_list = [coll_calib, "imported_g", "imported_r"]
         chain = "Cam1/chain"

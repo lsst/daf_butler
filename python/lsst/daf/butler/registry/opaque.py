@@ -160,6 +160,64 @@ class ByNameOpaqueTableStorage(OpaqueTableStorage):
                 sql_mappings = sql_result.mappings().fetchall()
             yield sql_mappings
 
+    def fetch_path_stems(self, name: str, stems: Iterable[str]) -> Iterator[sqlalchemy.RowMapping]:
+        # Docstring inherited from OpaqueTableStorage.
+        for sql in self._make_path_stem_queries(name, stems):
+            with self._db.query(sql) as sql_result:
+                yield from sql_result.mappings().fetchall()
+
+    def _make_path_stem_queries(self, name: str, stems: Iterable[str]) -> Iterator[sqlalchemy.Select]:
+        """Make the queries for `fetch_path_stems`.
+
+        An index on the column finds the strings with a given start only if it
+        has the order of their bytes. That is the case in SQLite, and in
+        PostgreSQL databases with the C collation. In all others each query
+        reads the table, so there it compares the paths with many stems at
+        once.
+
+        Parameters
+        ----------
+        name : `str`
+            Name of the column with the paths.
+        stems : `~collections.abc.Iterable` [ `str` ]
+            Paths without fragments.
+
+        Yields
+        ------
+        sql : `sqlalchemy.Select`
+            Query for some of the stems.
+        """
+        column = self._table.columns[name]
+        ordered = sorted(set(stems))
+        is_sqlite = self._db.dialect.name == "sqlite"
+        use_index = is_sqlite or self._has_c_collation()
+        # SQLite reads the table if there are many conditions.
+        batch_size = 10 if is_sqlite else 100 if use_index else 1000
+        for i in range(0, len(ordered), batch_size):
+            batch = ordered[i : i + batch_size]
+            clause: sqlalchemy.ColumnElement[bool]
+            if is_sqlite:
+                # "$" is the character after "#". LIKE cannot use the index,
+                # because it ignores the case.
+                clause = sqlalchemy.or_(
+                    *(sqlalchemy.and_(column >= f"{stem}#", column < f"{stem}$") for stem in batch)
+                )
+            elif use_index:
+                clause = sqlalchemy.or_(*(column.startswith(f"{stem}#", autoescape=True) for stem in batch))
+            else:
+                clause = sqlalchemy.and_(
+                    column.contains("#"), sqlalchemy.func.split_part(column, "#", 1).in_(batch)
+                )
+            yield self._table.select().where(clause)
+
+    def _has_c_collation(self) -> bool:
+        """Return `True` if a PostgreSQL database orders strings by their
+        bytes.
+        """
+        sql = sqlalchemy.text("SELECT datcollate FROM pg_database WHERE datname = current_database()")
+        with self._db.query(sql) as sql_result:
+            return sql_result.scalar_one() in ("C", "POSIX")
+
     def delete(self, columns: Iterable[str], *rows: dict) -> None:
         # Docstring inherited from OpaqueTableStorage.
         self._db.delete(self._table, columns, *rows)
