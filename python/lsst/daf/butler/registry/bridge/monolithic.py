@@ -31,7 +31,7 @@ from ... import ddl
 __all__ = ("MonolithicDatastoreRegistryBridge", "MonolithicDatastoreRegistryBridgeManager")
 
 from collections import namedtuple
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Set
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
@@ -249,6 +249,7 @@ class MonolithicDatastoreRegistryBridge(DatastoreRegistryBridge):
         record_column: str | None = None,
         selected_ids: Collection[DatasetId] | None = None,
         dry_run: bool = False,
+        failed_ids: Set[DatasetId] = frozenset(),
     ) -> Iterator[tuple[Iterable[tuple[DatasetIdRef, StoredDatastoreItemInfo | None]], set[str] | None]]:
         # Docstring inherited from DatastoreRegistryBridge
 
@@ -347,6 +348,7 @@ class MonolithicDatastoreRegistryBridge(DatastoreRegistryBridge):
         yield ((id_info, preserved))
 
         # No exception raised in context manager block.
+        rows = [row for row in rows if row["dataset_id"] not in failed_ids]
         if not rows or dry_run:
             return
 

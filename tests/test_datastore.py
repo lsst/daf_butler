@@ -92,6 +92,7 @@ from lsst.daf.butler.tests import (
 from lsst.daf.butler.tests.dict_convertible_model import DictConvertibleModel
 from lsst.daf.butler.tests.utils import TestCaseMixin
 from lsst.resources import ResourcePath
+from lsst.resources._resourcePath import MBulkResult
 from lsst.utils import doImport
 from lsst.utils.introspection import get_full_type_name
 
@@ -1445,6 +1446,27 @@ class TrashDatastoreTestCase(PosixDatastoreTestCase):
         removed = datastore.emptyTrash()
         for u in removed:
             self.assertFalse(u.exists())
+
+    def test_empty_trash_failure(self) -> None:
+        """Test that files that can not be removed stay in the trash."""
+        datastore, *refs = self.prepDeleteTest(n_refs=3)
+        uris = {datastore.getURI(ref) for ref in refs}
+        bad = datastore.getURI(refs[0])
+        mremove = ResourcePath.mremove
+
+        def fail(uris, *, do_raise=True):
+            result = mremove([uri for uri in uris if uri != bad], do_raise=do_raise)
+            return {**result, bad: MBulkResult(False, PermissionError("Not permitted."))}
+
+        datastore.trash(refs)
+        with (
+            unittest.mock.patch.object(ResourcePath, "mremove", fail),
+            self.assertLogs("lsst.daf.butler", "WARNING"),
+        ):
+            self.assertEqual(datastore.emptyTrash(refs=refs), uris - {bad})
+        self.assertTrue(bad.exists())
+        self.assertEqual(datastore.emptyTrash(), {bad})
+        self.assertFalse(bad.exists())
 
 
 class CleanupPosixDatastoreTestCase(DatastoreTestsBase, unittest.TestCase):

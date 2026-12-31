@@ -2632,12 +2632,14 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Context manager will empty trash iff we finish it without raising.
         # It will also automatically delete the relevant rows from the
         # trash table and the records table.
+        failed_ids: set[DatasetId] = set()
         with self.bridge.emptyTrash(
             self._table,
             record_class=StoredFileInfo,
             record_column="path",
             selected_ids=selected_ids,
             dry_run=dry_run,
+            failed_ids=failed_ids,
         ) as trash_data:
             # Removing the artifacts themselves requires that the files are
             # not also associated with refs that are not to be trashed.
@@ -2686,7 +2688,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     artifacts_to_keep = slow_artifacts_to_keep
 
             n_direct = 0
-            artifacts_to_delete: set[ResourcePath] = set()
+            artifacts_to_delete: defaultdict[ResourcePath, set[DatasetId]] = defaultdict(set)
             for ref, info in trashed_list:
                 # Should not happen for this implementation but need
                 # to keep mypy happy.
@@ -2707,7 +2709,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 # Strip fragment before storing since it is the artifact
                 # we are deleting and we do not want repeats for every member
                 # in a zip.
-                artifacts_to_delete.add(location.uri.replace(fragment=""))
+                artifacts_to_delete[location.uri.replace(fragment="")].add(ref.id)
 
             if n_direct > 0:
                 s = "s" if n_direct != 1 else ""
@@ -2746,7 +2748,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             # report that an attempt would be made to delete them. Never
             # report direct imports.
             if dry_run:
-                return artifacts_to_delete
+                return set(artifacts_to_delete)
 
             # Now remove the actual file artifacts.
             remove_result = ResourcePath.mremove(artifacts_to_delete, do_raise=False)
@@ -2762,20 +2764,18 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     removed.add(uri)
                 else:
                     exceptions.append(result.exception)
+                    failed_ids.update(artifacts_to_delete[uri])
 
             if exceptions:
                 s_err = "s" if len(exceptions) != 1 else ""
                 e = ExceptionGroup(f"Error{s_err} removing {len(exceptions)} artifact{s_err}", exceptions)
                 if ignore_errors:
-                    # Use a debug message here even though it's not
-                    # a good situation. In some cases this can be
-                    # caused by a race between user A and user B
-                    # and neither of them has permissions for the
-                    # other's files. Butler does not know about users
-                    # and trash has no idea what collections these
-                    # files were in (without guessing from a path).
-                    log.debug(
-                        "Encountered %d error%s removing %d artifact%s from datastore %s: %s",
+                    # The datasets stay in the trash, so that the files can
+                    # still be found and removed later, possibly by somebody
+                    # else who has permission to do so.
+                    log.warning(
+                        "Encountered %d error%s removing %d artifact%s from datastore %s. "
+                        "The files stay in the trash: %s",
                         len(exceptions),
                         s_err,
                         len(artifacts_to_delete),

@@ -29,7 +29,7 @@ from __future__ import annotations
 __all__ = ("DatasetIdRef", "DatastoreRegistryBridge", "DatastoreRegistryBridgeManager", "FakeDatasetRef")
 
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Set
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
@@ -198,6 +198,7 @@ class DatastoreRegistryBridge(ABC):
         record_column: str | None = None,
         selected_ids: Collection[DatasetId] | None = None,
         dry_run: bool = False,
+        failed_ids: Set[DatasetId] = frozenset(),
     ) -> AbstractContextManager[
         tuple[Iterable[tuple[DatasetIdRef, StoredDatastoreItemInfo | None]], set[str] | None]
     ]:
@@ -223,6 +224,9 @@ class DatastoreRegistryBridge(ABC):
         dry_run : `bool`, optional
             If `True`, the trash table will be queried and results reported
             but no artifacts will be removed.
+        failed_ids : `~collections.abc.Set` [ `DatasetId` ], optional
+            Datasets that stay in the trash because their artifacts could not
+            be removed. The caller can fill this set inside the context.
 
         Yields
         ------
