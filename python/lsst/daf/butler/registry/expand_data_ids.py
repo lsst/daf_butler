@@ -72,7 +72,7 @@ def expand_data_ids(
     output = list(data_ids)
 
     grouped_by_dimensions: defaultdict[DimensionGroup, list[int]] = defaultdict(list)
-    for i, data_id in enumerate(data_ids):
+    for i, data_id in enumerate(output):
         if not data_id.hasRecords():
             grouped_by_dimensions[data_id.dimensions].append(i)
 

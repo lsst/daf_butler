@@ -59,6 +59,7 @@ from ..direct_query_driver import DirectQueryDriver
 from ..queries import DimensionRecordQueryResults, Query
 from ..queries.tree import Predicate
 from ..registry import NoDefaultCollectionError, RegistryDefaults
+from ..registry.expand_data_ids import expand_data_ids
 from .utils import TestCaseMixin
 
 # Simplified tuples of the detector records we'll frequently be querying for.
@@ -2246,6 +2247,20 @@ class ButlerQueryTests(ABC, TestCaseMixin):
         self.assertEqual(query_detectors("bias.timespan.begin >= t", t1), [1, 2])
         self.assertEqual(query_detectors(order_by="-bias.timespan.end")[0], 2)
         self.assertEqual(query_detectors(order_by="bias.timespan.begin"), [3, 1, 2])
+
+    def test_expand_data_ids_from_iterator(self) -> None:
+        """Test that data IDs from an iterator are expanded like those from a
+        list.
+        """
+        butler = self.make_butler("base.yaml")
+        data_ids = [
+            DataCoordinate.standardize(instrument="Cam1", detector=n, universe=butler.dimensions)
+            for n in (1, 2)
+        ]
+        expanded = expand_data_ids(iter(data_ids), butler.dimensions, butler.query, None)
+        self.assertEqual(expanded, data_ids)
+        for data_id in expanded:
+            self.assertTrue(data_id.hasRecords())
 
     def test_collection_query_info(self) -> None:
         butler = self.make_butler("base.yaml", "datasets.yaml")
