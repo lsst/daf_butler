@@ -31,10 +31,11 @@ from __future__ import annotations
 
 __all__ = ("ChainedDatastore",)
 
+import contextlib
 import itertools
 import time
 import warnings
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from lsst.daf.butler import DatasetRef, DatasetTypeNotSupportedError, DimensionUniverse, FileDataset
@@ -43,6 +44,7 @@ from lsst.daf.butler.datastore import (
     Datastore,
     DatastoreConfig,
     DatastoreOpaqueTable,
+    DatastoreTransaction,
     DatastoreValidationError,
 )
 from lsst.daf.butler.datastore.constraints import Constraints
@@ -75,7 +77,9 @@ class _IngestPrepData(Datastore.IngestPrepData):
         Pairs of `Datastore`, `IngestPrepData` for all child datastores.
     """
 
-    def __init__(self, children: list[tuple[Datastore, Datastore.IngestPrepData, set[ResourcePath]]]):
+    def __init__(
+        self, children: list[tuple[Datastore, Datastore.IngestPrepData, dict[ResourcePath, DatasetRef]]]
+    ):
         super().__init__(itertools.chain.from_iterable(data.refs.values() for _, data, _ in children))
         self.children = children
 
@@ -275,6 +279,18 @@ class ChainedDatastore(Datastore):
     def __str__(self) -> str:
         chainName = ", ".join(str(ds) for ds in self.datastores)
         return chainName
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[DatastoreTransaction]:
+        # Docstring inherited.
+        # Each child has its own journal of file operations. The journal of
+        # the chain itself is undone first, when the children still have
+        # their files.
+        with contextlib.ExitStack() as stack:
+            for datastore in self.datastores:
+                stack.enter_context(datastore.transaction())
+            with super().transaction() as transaction:
+                yield transaction
 
     def _set_trust_mode(self, mode: bool) -> None:
         for datastore in self.datastores:
@@ -497,9 +513,6 @@ class ChainedDatastore(Datastore):
         if not isPermanent and npermanent > 0:
             warnings.warn(f"Put of {ref} only succeeded in ephemeral databases", stacklevel=2)
 
-        if self._transaction is not None:
-            self._transaction.registerUndo("put", self.remove, ref)
-
     def _overrideTransferMode(self, *datasets: Any, transfer: str | None = None) -> str | None:
         # Docstring inherited from base class.
         if transfer != "auto":
@@ -545,7 +558,7 @@ class ChainedDatastore(Datastore):
 
         # Iterate over nested datastores and call _prepIngest on each.
         # Save the results to a list:
-        children: list[tuple[Datastore, Datastore.IngestPrepData, set[ResourcePath]]] = []
+        children: list[tuple[Datastore, Datastore.IngestPrepData, dict[ResourcePath, DatasetRef]]] = []
         # ...and remember whether all of the failures are due to
         # NotImplementedError being raised.
         allFailuresAreNotImplementedError = True
@@ -576,9 +589,12 @@ class ChainedDatastore(Datastore):
                 # to find the paths now rather than try to infer how
                 # each datastore has stored them in the internal prep class.
                 paths = (
-                    {ResourcePath(dataset.path, forceDirectory=False) for dataset in okForChild}
+                    {
+                        ResourcePath(dataset.path, forceDirectory=False): dataset.refs[0]
+                        for dataset in okForChild
+                    }
                     if transfer == "move"
-                    else set()
+                    else {}
                 )
                 children.append((datastore, prepDataForChild, paths))
         if allFailuresAreNotImplementedError:
@@ -594,25 +610,27 @@ class ChainedDatastore(Datastore):
     ) -> None:
         # Docstring inherited from Datastore._finishIngest.
         # For "move" we must use "copy" and then delete the input
-        # data at the end. This has no rollback option if the ingest
-        # subsequently fails. If there is only one active datastore
+        # data at the end. If there is only one active datastore
         # accepting any files we can leave it as "move"
         actual_transfer: str | None
         if transfer == "move" and len(prepData.children) > 1:
             actual_transfer = "copy"
         else:
             actual_transfer = transfer
-        to_be_deleted: set[ResourcePath] = set()
+        to_be_deleted: dict[ResourcePath, tuple[Datastore, DatasetRef]] = {}
         for datastore, prepDataForChild, paths in prepData.children:
             datastore._finishIngest(
                 prepDataForChild, transfer=actual_transfer, record_validation_info=record_validation_info
             )
-            to_be_deleted.update(paths)
+            to_be_deleted.update({path: (datastore, ref) for path, ref in paths.items()})
         if actual_transfer != transfer:
-            # These datasets were copied but now need to be deleted.
-            # This can not be rolled back.
-            for uri in to_be_deleted:
+            # These datasets were copied but now need to be deleted. To undo
+            # that, copy the file back from a datastore that accepted it.
+            for uri, (datastore, ref) in to_be_deleted.items():
+                stored = datastore.getURI(ref)
                 uri.remove()
+                if self._transaction is not None:
+                    self._transaction.registerUndo("move", uri.transfer_from, stored, transfer="copy")
 
     def getManyURIs(
         self,

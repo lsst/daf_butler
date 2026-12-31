@@ -766,6 +766,33 @@ class DatastoreTests(DatastoreTestsBase):
         with self.assertRaises(FileNotFoundError):
             datastore.get(refInner)
 
+    def testIngestTransaction(self) -> None:
+        """An ingest is undone if the transaction around it fails."""
+        for mode in ("copy", "move", "hardlink"):
+            if mode not in self.ingestTransferModes:
+                continue
+            with self.subTest(mode=mode):
+                datastore = self.makeDatastore(f"transaction_{mode}")
+                roots = [root for root in datastore.roots.values() if root is not None]
+
+                def fail(
+                    obj: MetricsExample,
+                    path: str,
+                    ref: DatasetRef,
+                    mode: str = mode,
+                    datastore: Datastore = datastore,
+                ) -> None:
+                    with self.assertRaises(TransactionTestError):
+                        with datastore.transaction():
+                            datastore.ingest(FileDataset(path=os.path.abspath(path), refs=ref), transfer=mode)
+                            self.assertEqual(obj, datastore.get(ref))
+                            raise TransactionTestError("This should roll back the transaction")
+                    self.assertTrue(os.path.exists(path))
+
+                before = set(ResourcePath.findFileResources(roots))
+                self.runIngestTest(fail)
+                self.assertEqual(set(ResourcePath.findFileResources(roots)), before)
+
     def _prepareIngestTest(self) -> tuple[MetricsExample, DatasetRef]:
         storageClass = self.storageClassFactory.getStorageClass("StructuredData")
         dimensions = self.universe.conform(("visit", "physical_filter"))
