@@ -2026,27 +2026,39 @@ class FileDatastoreButlerTests(ButlerTests):
 
     def testRetrieveSameFileNames(self) -> None:
         """Test retrieval of artifacts that differ only in the directory."""
-        butler, dataset_type = self.create_butler(self.default_run, "StructuredDataDictYaml", "metrics")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             root = ResourcePath(tmpdir, forceDirectory=True)
-            datasets = []
-            for visit in (423, 424):
-                path = root.join(f"in{visit}/same.yaml")
-                path.write(f"visit: {visit}\n".encode())
-                data_id = butler.registry.expandDataId(instrument="DummyCamComp", visit=visit)
-                ref = DatasetRef(dataset_type, data_id, run=self.default_run)
-                datasets.append(FileDataset(path, ref))
-            butler.ingest(*datasets, transfer="direct")
-            refs = [dataset.refs[0] for dataset in datasets]
+            self._check_retrieve_same_file_names(root, root)
 
-            with self.assertRaisesRegex(FileExistsError, "More than one of the requested artifacts"):
-                butler.retrieveArtifacts(refs, root.join("out/"), preserve_path=False, overwrite=True)
+    def _check_retrieve_same_file_names(self, source: ResourcePath, root: ResourcePath) -> None:
+        """Test retrieval of artifacts that differ only in the directory.
 
-            zip_file = butler.retrieve_artifacts_zip(refs, root)
-            butler.pruneDatasets(refs, purge=True, unstore=True)
-            butler.ingest_zip(zip_file, transfer="copy")
-            for ref in refs:
-                self.assertEqual(butler.get(ref), {"visit": ref.dataId["visit"]})
+        Parameters
+        ----------
+        source : `lsst.resources.ResourcePath`
+            Directory for the files to ingest.
+        root : `lsst.resources.ResourcePath`
+            Local directory for the retrieved artifacts.
+        """
+        butler, dataset_type = self.create_butler(self.default_run, "StructuredDataDictYaml", "metrics")
+        datasets = []
+        for visit in (423, 424):
+            path = source.join(f"in{visit}/same.yaml")
+            path.write(f"visit: {visit}\n".encode())
+            data_id = butler.registry.expandDataId(instrument="DummyCamComp", visit=visit)
+            ref = DatasetRef(dataset_type, data_id, run=self.default_run)
+            datasets.append(FileDataset(path, ref))
+        butler.ingest(*datasets, transfer="direct")
+        refs = [dataset.refs[0] for dataset in datasets]
+
+        with self.assertRaisesRegex(FileExistsError, "More than one of the requested artifacts"):
+            butler.retrieveArtifacts(refs, root.join("out/"), preserve_path=False, overwrite=True)
+
+        zip_file = butler.retrieve_artifacts_zip(refs, root)
+        butler.pruneDatasets(refs, purge=True, unstore=True)
+        butler.ingest_zip(zip_file, transfer="copy")
+        for ref in refs:
+            self.assertEqual(butler.get(ref), {"visit": ref.dataId["visit"]})
 
     def testImportExport(self) -> None:
         # Run put/get tests just to create and populate a repo.
@@ -3787,6 +3799,14 @@ class ButlerServerTests(FileDatastoreButlerTests):
         # The Butler server instance is configured with different file naming
         # templates than this test is expecting.
         pass
+
+    def testRetrieveSameFileNames(self) -> None:
+        # The server can only give access to files in an object store.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            self._check_retrieve_same_file_names(
+                ResourcePath("s3://immutable-bucket/", forceDirectory=True),
+                ResourcePath(tmpdir, forceDirectory=True),
+            )
 
 
 @unittest.skipIf(not butler_server_is_available, butler_server_import_error)
