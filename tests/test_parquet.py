@@ -449,6 +449,18 @@ class ParquetFormatterDataFrameTestCase(unittest.TestCase):
         df2 = self.butler.get(self.datasetType, dataId={})
         self.assertTrue(df1.equals(df2))
 
+    def testSingleIndexDataFrameNullStrings(self):
+        """Test persisting a dataframe with a string column of nulls."""
+        df1 = pd.DataFrame({"a": np.arange(3), "s": pd.array([None] * 3, dtype="string")})
+        self.butler.put(df1, self.datasetType, dataId={})
+        df2 = self.butler.get(self.datasetType, dataId={})
+        self.assertTrue(df2["s"].isna().all())
+
+        # The length is the number of characters, not of bytes.
+        df1["s"] = pd.array(["a", "\u03b1\u03b2\u03b3", None], dtype="string")
+        metadata = pandas_to_arrow(df1).schema.metadata
+        self.assertEqual(metadata[b"lsst::arrow::len::s"], b"3")
+
     def testSingleIndexDataFrameAllEmptyStrings(self):
         """Test persisting a single index dataframe with an empty string
         column.

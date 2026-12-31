@@ -753,7 +753,8 @@ def pandas_to_arrow(dataframe: pd.DataFrame, default_length: int = 10) -> pa.Tab
     for name in arrow_table.column_names:
         if not name.startswith("__") and arrow_table[name].type == pa.string():
             if len(arrow_table[name]) > 0:
-                strlen = max(len(row.as_py()) for row in arrow_table[name] if row.is_valid)
+                # The result is null if all the strings are null.
+                strlen = pc.max(pc.utf8_length(arrow_table[name])).as_py() or 0
             else:
                 strlen = default_length
             md[f"lsst::arrow::len::{name}".encode()] = str(strlen)
