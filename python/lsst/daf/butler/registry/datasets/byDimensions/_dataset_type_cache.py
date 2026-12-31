@@ -81,9 +81,10 @@ class DatasetTypeCache:
         clone = DatasetTypeCache()
         # Share DynamicTablesCache between instances.
         clone.tables = self.tables
-        # The inner key/value objects are immutable in both of these caches, so
+        # The inner key/value objects are immutable in all of these caches, so
         # we can shallow-copy the dicts.
         clone._by_name_cache = self._by_name_cache.copy()
+        clone._by_id_cache = self._by_id_cache.copy()
         clone._by_dimensions_cache = self._by_dimensions_cache.copy()
         return clone
 
