@@ -441,8 +441,11 @@ class ChainedCollectionsTest(ButlerTestHelper, unittest.TestCase):
             self.assertChain(["--mode", "pop", "chain1", "--", "-1", "-3"], "[calibration1, run1, run3]")
 
             # Out-of-bounds index
-            result = self.runner.invoke(cli, ["collection-chain", "here", "--mode", "pop", "chain1", "10"])
-            self.assertEqual(result.exit_code, 1)
+            for index in ("10", "-4"):
+                result = self.runner.invoke(
+                    cli, ["collection-chain", "here", "--mode", "pop", "chain1", "--", index]
+                )
+                self.assertEqual(result.exit_code, 1, index)
 
 
 if __name__ == "__main__":
