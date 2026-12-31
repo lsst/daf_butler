@@ -1543,6 +1543,10 @@ def _numpy_style_arrays_to_arrow_arrays(
                 val = []
         else:
             val = np_style_arrays[name]
+            if dt.type == np.datetime64 and np.datetime_data(dt)[0] == "D":
+                # pyarrow reads an array of days as 32-bit integers, and then
+                # fills a timestamp array with wrong values.
+                val = val.astype("datetime64[us]")
 
         try:
             arrow_arrays.append(pa.array(val, type=schema.field(name).type))

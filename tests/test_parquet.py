@@ -2042,6 +2042,14 @@ class ParquetFormatterArrowNumpyDictTestCase(unittest.TestCase):
             self.butler.get(self.datasetType, dataId={}, parameters={"columns": ["e"]})
 
     @unittest.skipUnless(pa is not None, "Cannot test reading as arrow without pyarrow.")
+    def testNumpyDictDates(self):
+        """Test dates without a time."""
+        dates = np.arange("2025-10-20", "2025-10-26", dtype="datetime64[D]")
+        dates[3] = np.datetime64("NaT")
+        self.butler.put({"date": dates}, self.datasetType, dataId={})
+        read = self.butler.get(self.datasetType, dataId={})["date"]
+        np.testing.assert_array_equal(np.ma.filled(read, np.datetime64("NaT")).astype(dates.dtype), dates)
+
     def testWriteNumpyDictReadAsArrowTable(self):
         tab1 = _makeSimpleNumpyTable(include_multidim=True)
         dict1 = _numpy_to_numpy_dict(tab1)
