@@ -32,6 +32,8 @@ from __future__ import annotations
 import os
 import unittest
 
+import sqlalchemy
+
 from lsst.daf.butler import Butler, InvalidQueryError
 from lsst.daf.butler.tests.butler_queries import ButlerQueryTests
 from lsst.daf.butler.tests.utils import create_populated_sqlite_registry
@@ -64,6 +66,26 @@ class DirectButlerSQLiteTests(ButlerQueryTests, unittest.TestCase):
             x = query.expression_factory
             with self.assertRaisesRegex(InvalidQueryError, "requires at least one dimension region column"):
                 query.where(x.literal(region).overlaps(region))
+
+    def test_run_search_does_not_use_dataset_table(self) -> None:
+        """Test that a search of several RUN collections takes the run of the
+        datasets from the tags table, without the table of all datasets.
+        """
+        butler = self.make_butler("base.yaml", "datasets.yaml")
+        statements: list[str] = []
+        engine = butler._registry._db._engine
+        sqlalchemy.event.listen(
+            engine, "before_cursor_execute", lambda *args: statements.append(args[2]), named=False
+        )
+        refs = butler.query_datasets("bias", ["imported_g", "imported_r"], find_first=False)
+        self.assertEqual(
+            {(ref.dataId["detector"], ref.run) for ref in refs},
+            {(n, "imported_g") for n in (1, 2, 3)} | {(n, "imported_r") for n in (2, 3, 4)},
+        )
+        searches = [sql for sql in statements if "dataset_tags" in sql]
+        self.assertTrue(searches)
+        for sql in searches:
+            self.assertNotRegex(sql, r"(FROM|JOIN) (main\.)?dataset( |$)")
 
 
 if __name__ == "__main__":

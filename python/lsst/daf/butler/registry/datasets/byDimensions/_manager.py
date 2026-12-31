@@ -1460,11 +1460,9 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
                 )
             elif run_collections_only:
                 # Once again we can avoid joining to the collection table by
-                # adding a CASE statement.
-                fields_provided["run"] = _create_case_expression_for_collections(
-                    collections, self._static.dataset.c[self._run_key_column]
-                )
-                need_static_table = True
+                # adding a CASE statement.  A dataset is in only one RUN
+                # collection, so the collection of the tags row is its run.
+                fields_provided["run"] = _create_case_expression_for_collections(collections, collection_col)
             else:
                 # Here we can't avoid a join to the collection table, because
                 # we might find a dataset via something other than its RUN
