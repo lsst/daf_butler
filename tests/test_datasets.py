@@ -29,6 +29,7 @@ import copy
 import os
 import pickle
 import unittest
+import unittest.mock
 import uuid
 
 from lsst.daf.butler import (
@@ -834,6 +835,34 @@ class DatasetRefTestCase(unittest.TestCase):
 
         new_refs = container.to_refs(universe=self.universe)
         self.assertEqual(new_refs, [ref1, ref2])
+
+    def test_dataset_provenance_names(self) -> None:
+        """Test that the names of extra provenance values and of dimensions can
+        have digits, and that extra values keep their names in a round trip.
+        """
+        dimensions = self.universe.conform(("htm7",))
+        dataset_type = DatasetType("shard", dimensions, "StructuredDataDict")
+        ref = DatasetRef(
+            dataset_type, DataCoordinate.standardize(htm7=131072, dimensions=dimensions), run="run"
+        )
+        extra = {"n_coeff2": 7, "psf90": 0.8, "with space": True, "mixedCase": "x"}
+        prov = DatasetProvenance()
+        prov.add_input(ref)
+        prov.add_extra_provenance(ref.id, extra)
+        butler = unittest.mock.Mock()
+        butler.get_dataset.return_value = ref
+        butler.get_many_datasets.return_value = [ref]
+        for prefix, sep in (("", "."), ("lsst butler", " "), ("LSST BUTLER", " "), ("LSST BUTLER", "→")):
+            with self.subTest(prefix=prefix, sep=sep):
+                prov_dict = prov.to_flat_dict(ref, prefix=prefix, sep=sep)
+                new_prov, new_ref = DatasetProvenance.from_flat_dict(prov_dict, butler)
+                self.assertEqual(new_ref, ref)
+                if prefix.isupper():
+                    self.assertEqual(new_prov.extras[ref.id], {k.upper(): v for k, v in extra.items()})
+                else:
+                    self.assertEqual(new_prov.extras[ref.id], extra)
+                DatasetProvenance.strip_provenance_from_flat_dict(prov_dict)
+                self.assertEqual(prov_dict, {})
 
     def test_dataset_provenance(self) -> None:
         """Test that dataset provenance can be stored."""

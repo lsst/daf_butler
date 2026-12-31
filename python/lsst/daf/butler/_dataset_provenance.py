@@ -339,8 +339,8 @@ class DatasetProvenance(pydantic.BaseModel):
             if match := re.match("(.*)input(.)0(.)(?:id|datasettype|run)$", k, flags=re.IGNORECASE):
                 _update_matches(match, prefixes, separators)
             elif match := re.match(
-                # Data coordinates are a-z or underscore.
-                "(.*)dataid(.)[a-z_]+$",
+                # Data coordinates are a-z, 0-9 (e.g. "htm7"), or underscore.
+                "(.*)dataid(.)[a-z0-9_]+$",
                 k,
                 flags=re.IGNORECASE,
             ):
@@ -417,7 +417,7 @@ class DatasetProvenance(pydantic.BaseModel):
                 found_key = True
             elif k.lower() in core_provenance:
                 found_key = True
-            elif re.match(f"{esc_prefix}dataid{esc_sep}[a-z_]+$", k, flags=re.IGNORECASE):
+            elif re.match(f"{esc_prefix}dataid{esc_sep}[a-z0-9_]+$", k, flags=re.IGNORECASE):
                 found_key = True
 
             if found_key:
@@ -487,17 +487,16 @@ class DatasetProvenance(pydantic.BaseModel):
                 ref_id = _coerce_id(prov_dict[k])
             elif standard == "quantum":
                 quantum_id = _coerce_id(prov_dict[k])
-            elif match := re.match(r"input.(\d+).([a-z_]+)$", standard):
+            elif match := re.match(r"input\.(\d+)\.(.+)$", standard):
                 input_num = int(match.group(1))
                 subkey = match.group(2)
                 if subkey == "id":
                     input_ids[input_num] = _coerce_id(prov_dict[k])
                 elif subkey not in ("datasettype", "run"):
-                    # Extra information. Can not know the original case
-                    # but can match to the original dictionary.
-                    if k[0].isupper():
-                        subkey = subkey.upper()
-                    extras.setdefault(input_num, {})[subkey] = prov_dict[k]
+                    # Extra information. Can not know if the case was changed
+                    # when the dictionary was made, so use the name as it is in
+                    # the dictionary, from before it was standardized.
+                    extras.setdefault(input_num, {})[k[-len(subkey) :]] = prov_dict[k]
 
         ref = None
         if ref_id is not None:
