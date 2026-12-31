@@ -457,6 +457,29 @@ class RegistryTests(ABC):
                 },
             )
 
+    def testSyncNaN(self):
+        """Test `SqlRegistry.syncDimensionData` for a record with NaN."""
+        butler = self.make_butler()
+        registry = butler.registry
+        registry.insertDimensionData("instrument", {"name": "Cam"})
+        registry.insertDimensionData("physical_filter", {"instrument": "Cam", "name": "r1", "band": "r"})
+        registry.insertDimensionData("day_obs", {"instrument": "Cam", "id": 20260101})
+        registry.insertDimensionData("group", {"instrument": "Cam", "name": "group"})
+        record = {
+            "instrument": "Cam",
+            "id": 1,
+            "obs_id": "one",
+            "physical_filter": "r1",
+            "day_obs": 20260101,
+            "group": "group",
+            "exposure_time": float("nan"),
+        }
+        self.assertTrue(registry.syncDimensionData("exposure", record))
+        self.assertFalse(registry.syncDimensionData("exposure", record))
+        self.assertFalse(registry.syncDimensionData("exposure", record, update=True))
+        with self.assertRaises(ConflictingDefinitionError):
+            registry.syncDimensionData("exposure", dict(record, exposure_time=30.0))
+
     @unittest.skipIf(np is None, "numpy not available.")
     def testNumpyDataId(self):
         """Test that we can use a numpy int in a dataId."""

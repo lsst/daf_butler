@@ -39,6 +39,7 @@ __all__ = [
 ]
 
 import enum
+import math
 import os
 import sys
 import uuid
@@ -1391,6 +1392,10 @@ class Database(ABC):
                 def safeNotEqual(a: Any, b: Any) -> bool:
                     if isinstance(a, astropy.time.Time):
                         return not time_utils.TimeConverter().times_equal(a, b)
+                    if isinstance(b, float) and math.isnan(b):
+                        # NaN is not equal to itself, and SQLite stores it as
+                        # NULL.
+                        return a is not None and not math.isnan(a)
                     return a != b
 
                 inconsistencies = {
