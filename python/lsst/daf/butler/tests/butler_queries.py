@@ -34,6 +34,7 @@ import unittest.mock
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from operator import attrgetter
+from typing import Any
 from uuid import UUID
 
 import astropy.coordinates
@@ -2208,6 +2209,43 @@ class ButlerQueryTests(ABC, TestCaseMixin):
                     ("87f3e68d-258d-41b7-8ea5-edf3557ccb30", "Cam1/calibs"),
                 ],
             )
+
+    def test_unbounded_validity_range_queries(self) -> None:
+        """Test comparing the bounds of calibration validity ranges that have
+        no beginning or no end with a time.
+        """
+        butler = self.make_butler("base.yaml", "datasets.yaml")
+        t1 = astropy.time.Time("2020-01-01T01:00:00", format="isot", scale="tai")
+        t2 = astropy.time.Time("2020-01-01T02:00:00", format="isot", scale="tai")
+        t3 = astropy.time.Time("2020-01-01T03:00:00", format="isot", scale="tai")
+        collection = "Cam1/calibs"
+        butler.collections.register(collection, type=CollectionType.CALIBRATION)
+        validity_ranges = {
+            1: Timespan(t1, t2),
+            2: Timespan(t2, None),
+            3: Timespan(None, t2),
+        }
+        for detector, timespan in validity_ranges.items():
+            ref = butler.find_dataset("bias", instrument="Cam1", detector=detector, collections="imported_g")
+            assert ref is not None
+            butler.registry.certify(collection, [ref], timespan)
+
+        def query_detectors(where: str = "", time: Any = None, order_by: str = "detector") -> list[int | str]:
+            with butler.query() as q:
+                q = q.join_dataset_search("bias", [collection])
+                q = q.where(where, bind={"t": time}) if where else q
+                rows = q.general(
+                    ["detector"], dataset_fields={"bias": {"timespan"}}, find_first=False
+                ).order_by(order_by)
+                return [data_id["detector"] for data_id, _, _ in rows.iter_tuples()]
+
+        self.assertEqual(query_detectors("bias.timespan.end > t", t3), [2])
+        self.assertEqual(query_detectors("bias.timespan.end > t", t1), [1, 2, 3])
+        self.assertEqual(query_detectors("bias.timespan.end <= t", t3), [1, 3])
+        self.assertEqual(query_detectors("bias.timespan.begin < t", t1), [3])
+        self.assertEqual(query_detectors("bias.timespan.begin >= t", t1), [1, 2])
+        self.assertEqual(query_detectors(order_by="-bias.timespan.end")[0], 2)
+        self.assertEqual(query_detectors(order_by="bias.timespan.begin"), [3, 1, 2])
 
     def test_collection_query_info(self) -> None:
         butler = self.make_butler("base.yaml", "datasets.yaml")

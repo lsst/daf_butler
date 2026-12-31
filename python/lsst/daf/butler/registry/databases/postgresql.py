@@ -670,8 +670,17 @@ class _RangeTimespanRepresentation(TimespanDatabaseRepresentation):
 
     def upper(self) -> sqlalchemy.sql.ColumnElement:
         # Docstring inherited.
+        # The upper bound of a range without an end is NULL in PostgreSQL. It
+        # has to be later than any other time, as in Python and SQLite.
         return sqlalchemy.sql.functions.coalesce(
-            sqlalchemy.sql.func.upper(self.column), sqlalchemy.sql.literal(0)
+            sqlalchemy.sql.func.upper(self.column),
+            sqlalchemy.sql.case(
+                (
+                    sqlalchemy.sql.func.upper_inf(self.column),
+                    sqlalchemy.sql.literal(time_utils.TimeConverter().max_nsec, type_=sqlalchemy.BigInteger),
+                ),
+                else_=sqlalchemy.sql.literal(0),
+            ),
         )
 
     def flatten(self, name: str | None = None) -> tuple[sqlalchemy.sql.ColumnElement]:
