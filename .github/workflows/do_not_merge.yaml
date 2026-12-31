@@ -5,13 +5,17 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   do-not-merge-checker:
     runs-on: ubuntu-latest
 
     steps:
       - name: Check that there are no commits that should not be merged
-        uses: gsactions/commit-message-checker@v2
+        uses: gsactions/commit-message-checker@16fa2d5de096ae0d35626443bcd24f1e756cafee  # v2.0.0
         with:
           excludeDescription: "true"  # optional: this excludes the description body of a pull request
           excludeTitle: "true"  # optional: this excludes the title of a pull request
@@ -26,7 +30,9 @@ jobs:
             'DO NOT MERGE'. Remove this commit from the branch before merging
             or change the commit summary."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check lockfiles for branches
         shell: bash
