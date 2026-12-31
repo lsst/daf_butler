@@ -855,7 +855,12 @@ cached:
     def remove_from_cache(self, refs: DatasetRef | Iterable[DatasetRef]) -> None:
         # Docstring inherited.
 
-        # Stop early if there are no cache entries anyhow.
+        if self._expiration_mode == "disabled" or self._cache_directory is None:
+            return
+
+        # Files in a cache directory that is shared with other processes can
+        # be unknown to this object.
+        self.scan_cache()
         if len(self._cache_entries) == 0:
             return
 

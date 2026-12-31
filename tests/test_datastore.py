@@ -1871,6 +1871,37 @@ cached:
             self.assertTrue(defined)
             self.assertEqual(cache_manager.cache_directory, ResourcePath(cache_dir, forceDirectory=True))
 
+    def testRemoveFromSharedCache(self) -> None:
+        """A file that another process put into the cache can be removed."""
+        config_str = f"""
+cached:
+  root: '{self.root}/shared'
+  default: true
+  cacheable:
+    metric9: false
+  expiry:
+    mode: datasets
+    threshold: 100
+        """
+        first = self._make_cache_manager(config_str)
+        self.assertIsNotNone(first.move_to_cache(self.files[0], self.refs[0]))
+        self.assertIsNotNone(first.move_to_cache(self.files[1], self.refs[1]))
+
+        # A new cache manager has not looked into the directory yet.
+        second = self._make_cache_manager(config_str)
+        second.remove_from_cache(self.refs[0])
+        with second.find_in_cache(self.refs[0], ".txt") as found:
+            self.assertIsNone(found)
+        with second.find_in_cache(self.refs[1], ".txt") as found:
+            self.assertIsNotNone(found)
+
+        # The new content of the dataset is the one that is found.
+        self.files[2].write(b"new content")
+        self.assertIsNotNone(second.move_to_cache(self.files[2], self.refs[0]))
+        with first.find_in_cache(self.refs[0], ".txt") as found:
+            assert found is not None
+            self.assertEqual(found.read(), b"new content")
+
     def testExplicitCacheDir(self) -> None:
         config_str = f"""
 cached:
