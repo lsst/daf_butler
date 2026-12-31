@@ -592,14 +592,11 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 path = row["path"]
                 result[path].add(row["dataset_id"])
         if with_fragment:
-            # Do a query per prefix.
-            for path in with_fragment:
-                records = self._table.fetch(path=f"{path}#%")
-                for row in records:
-                    # Need to strip fragments before adding to dict.
-                    row_path = row["path"]
-                    artifact_path = row_path[: row_path.rfind("#")]
-                    result[artifact_path].add(row["dataset_id"])
+            for row in self._table.fetch_path_stems("path", with_fragment):
+                # Need to strip fragments before adding to dict.
+                row_path = row["path"]
+                artifact_path = row_path[: row_path.rfind("#")]
+                result[artifact_path].add(row["dataset_id"])
         return result
 
     def _registered_refs_per_artifact(self, pathInStore: ResourcePath) -> set[DatasetId]:

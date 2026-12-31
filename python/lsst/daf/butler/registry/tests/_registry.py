@@ -234,6 +234,53 @@ class RegistryTests(ABC):
         registry.deleteOpaqueData(table)
         self.assertEqual([], list(registry.fetchOpaqueData(table)))
 
+    def testOpaquePathStems(self):
+        """Test finding the rows of files that share a path before a
+        fragment.
+        """
+        registry = self.make_butler()._registry
+        table = "opaque_table_for_paths"
+        registry.registerOpaqueTable(
+            table,
+            spec=ddl.TableSpec(
+                fields=[
+                    ddl.FieldSpec("id", dtype=sqlalchemy.BigInteger, primaryKey=True),
+                    ddl.FieldSpec("path", dtype=sqlalchemy.String, length=64, nullable=False),
+                ],
+                indexes=[ddl.IndexSpec("path")],
+            ),
+        )
+        paths = [
+            "zips/a_1.zip#zip-path=x.yaml",
+            "zips/a_1.zip#zip-path=y.yaml",
+            "zips/aB1.zip#zip-path=x.yaml",
+            "zips/A_1.zip#zip-path=x.yaml",
+            "zips/a_1.zip.zip#zip-path=x.yaml",
+            "zips/a_1.zip",
+            "s3://bucket/zips/a_1.zip#zip-path=x.yaml",
+        ]
+        rows = [{"id": i, "path": path} for i, path in enumerate(paths)]
+        registry.insertOpaqueData(table, *rows)
+        storage = registry._managers.opaque[table]
+
+        def find(*stems: str) -> set[int]:
+            return {row["id"] for row in storage.fetch_path_stems("path", stems)}
+
+        self.assertEqual(find("zips/a_1.zip"), {0, 1})
+        self.assertEqual(find("zips/aB1.zip", "s3://bucket/zips/a_1.zip"), {2, 6})
+        self.assertEqual(find("zips/a%.zip"), set())
+        self.assertEqual(find(), set())
+        # More than fit in one query.
+        self.assertEqual(find(*(f"zips/{i}.zip" for i in range(2100)), "zips/A_1.zip"), {3})
+        # The index is used where the order of the strings is that of their
+        # bytes, which depends on the database for PostgreSQL.
+        if storage._db.dialect.name == "sqlite":
+            sql = next(storage._make_path_stem_queries("path", [f"zips/{i}.zip" for i in range(1000)]))
+            compiled = sql.compile(dialect=storage._db.dialect, compile_kwargs={"literal_binds": True})
+            with storage._db.query(sqlalchemy.text(f"EXPLAIN QUERY PLAN {compiled}")) as result:
+                plan = [row.detail for row in result.fetchall()]
+            self.assertFalse([step for step in plan if step.startswith("SCAN")], plan)
+
     def testDatasetType(self):
         """Tests for `SqlRegistry.registerDatasetType` and
         `SqlRegistry.getDatasetType`.
