@@ -684,7 +684,13 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
         record = self._fetch_dataset_type_record(name)
         if record is not None:
             self._cache.add(record.dataset_type, record.dataset_type_id)
-            tables = record.make_dynamic_tables()
+            # Other dataset types with these dimensions share the tables, and
+            # they may need the calibs table even if this one does not.
+            cached_tables = self._cache.get_by_dimensions(record.dataset_type.dimensions)
+            if cached_tables is None:
+                tables = record.make_dynamic_tables()
+            else:
+                tables = record.update_dynamic_tables(cached_tables)
             self._cache.add_by_dimensions(record.dataset_type.dimensions, tables)
             return _DatasetRecordStorage(record.dataset_type, record.dataset_type_id, tables)
         raise MissingDatasetTypeError(f"Dataset type {name!r} does not exist.")

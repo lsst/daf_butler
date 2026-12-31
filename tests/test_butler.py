@@ -66,6 +66,7 @@ from lsst.daf.butler import (
     FileDataset,
     NoDefaultCollectionError,
     StorageClassFactory,
+    Timespan,
     ValidationError,
     script,
 )
@@ -1649,6 +1650,25 @@ class ButlerTests(ButlerPutGetTests):
         # instance.
         hex_ref = reader_butler.get_dataset(put_ref.id.hex)
         self.assertEqual(hex_ref.id, put_ref.id)
+
+    def testSharedCalibsTableCaching(self) -> None:
+        """Test that calibrations still work after a look at a dataset type
+        with the same dimensions that another butler has registered.
+        """
+        butler = self.create_empty_butler(run=self.default_run)
+        writer_butler = self.create_empty_butler(run=self.default_run)
+        dimensions = butler.dimensions.conform(["instrument"])
+        calibration = DatasetType("calibration", dimensions, "int", isCalibration=True)
+        butler.registry.registerDatasetType(calibration)
+        butler.registry.insertDimensionData("instrument", {"name": "DummyCamComp"})
+        butler.collections.register("calib", CollectionType.CALIBRATION)
+        ref = butler.put(1, calibration, instrument="DummyCamComp")
+        # Fill the cache before the other dataset type exists.
+        list(butler.registry.queryDatasetTypes())
+        writer_butler.registry.registerDatasetType(DatasetType("later", dimensions, "int"))
+        self.assertEqual(butler.get_dataset_type("later").dimensions, dimensions)
+        butler.registry.certify("calib", [ref], Timespan(None, None))
+        self.assertEqual(butler.query_datasets(calibration, "calib", find_first=False), [ref])
 
     def testCollectionChainRedefine(self):
         butler = self._setup_to_test_collection_chain()
