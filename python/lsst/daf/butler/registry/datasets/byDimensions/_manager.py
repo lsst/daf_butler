@@ -1138,16 +1138,22 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
             "dataset_type_id": storage.dataset_type_id,
         }
         rows = []
-        data_ids: set[DataCoordinate] | None = (
-            set() if not TimespanReprClass.hasExclusionConstraint() else None
-        )
+        # The check against the rows in the database can not find conflicts
+        # between the given datasets.
+        data_ids: dict[DataCoordinate, DatasetId] = {}
         summary = CollectionSummary()
         for dataset in summary.add_datasets_generator(datasets):
+            if (other_id := data_ids.get(dataset.dataId)) is not None and not timespan.isEmpty():
+                if other_id == dataset.id:
+                    continue
+                raise ConflictingDefinitionError(
+                    f"Cannot certify datasets {other_id} and {dataset.id} of type {dataset_type.name!r} into "
+                    f"{collection.name!r} for the same data ID {dataset.dataId} and range {timespan}."
+                )
+            data_ids[dataset.dataId] = dataset.id
             row = dict(proto_row, dataset_id=dataset.id, **dataset.dataId.required)
             TimespanReprClass.update(timespan, result=row)
             rows.append(row)
-            if data_ids is not None:
-                data_ids.add(dataset.dataId)
         if not rows:
             # Just in case an empty dataset collection is provided we want to
             # avoid adding dataset type to summary tables.
@@ -1182,8 +1188,7 @@ class ByDimensionsDatasetRecordStorageManagerUUID(DatasetRecordStorageManager):
             ):
                 # Query for any rows that would overlap this one.
                 with query_func() as query:
-                    if data_ids is not None:
-                        query = query.join_data_coordinates(data_ids)
+                    query = query.join_data_coordinates(data_ids)
                     timespan_column = query.expression_factory[dataset_type.name].timespan
                     result = query.datasets(dataset_type, collection.name, find_first=False).where(
                         timespan_column.overlaps(timespan)

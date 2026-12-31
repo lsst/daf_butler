@@ -2681,6 +2681,9 @@ class RegistryTests(ABC):
             registry.certify(collection, [bias2b], Timespan(begin=t2, end=t5))
         with self.assertRaises(ConflictingDefinitionError):
             registry.certify(collection, [bias2b], Timespan(begin=t2, end=None))
+        # Two datasets with the same data ID conflict with each other, too.
+        with self.assertRaises(ConflictingDefinitionError):
+            registry.certify(collection, [bias3a, bias3b], Timespan(begin=t3, end=t4))
         # We should be able to certify 3a with a range overlapping that window,
         # because it's for a different detector.
         # We'll certify 3a over [t1, t3).
@@ -2943,7 +2946,15 @@ class RegistryTests(ABC):
         # datasetType-collection summary information will fire before the logic
         # we want to test below.  This is a good thing (it avoids the dreaded
         # NotImplementedError a bit more often) everywhere but here.
-        registry.certify(coll_calib, registry.queryDatasets("bias", collections=...), Timespan(None, None))
+        # There is more than one bias for some data IDs, so they need different
+        # validity ranges.
+        t1 = astropy.time.Time("2020-01-01T01:00:00", format="isot", scale="tai")
+        registry.certify(
+            coll_calib, registry.queryDatasets("bias", collections="imported_g"), Timespan(None, t1)
+        )
+        registry.certify(
+            coll_calib, registry.queryDatasets("bias", collections="imported_r"), Timespan(t1, None)
+        )
 
         coll_list = [coll_calib, "imported_g", "imported_r"]
         chain = "Cam1/chain"

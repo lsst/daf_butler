@@ -1206,7 +1206,7 @@ class SqlRegistry:
         lsst.daf.butler.registry.ConflictingDefinitionError
             Raised if the collection already contains a different dataset with
             the same `DatasetType` and data ID and an overlapping validity
-            range.
+            range, or if ``refs`` contains two such datasets.
         DatasetTypeError
             Raised if ``ref.datasetType.isCalibration() is False`` for any ref.
         CollectionTypeError
