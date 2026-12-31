@@ -1399,7 +1399,7 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         # Docstring inherited.
         outdir = ResourcePath(destination)
         artifact_map = self._datastore.retrieveArtifacts(
-            refs,
+            list(refs),
             outdir,
             transfer=transfer,
             preserve_path=preserve_path,
@@ -1470,6 +1470,7 @@ class DirectButler(Butler):  # numpydoc ignore=PR02
         full_check: bool = True,
     ) -> dict[DatasetRef, DatasetExistence]:
         # Docstring inherited.
+        refs = list(refs)
         existence = {ref: DatasetExistence.UNRECOGNIZED for ref in refs}
 
         # Check which refs exist in the registry.

@@ -556,7 +556,7 @@ class QuantumBackedButler(LimitedButler):
         """
         outdir = ResourcePath(destination)
         artifact_map = self._datastore.retrieveArtifacts(
-            refs,
+            list(refs),
             outdir,
             transfer=transfer,
             preserve_path=preserve_path,

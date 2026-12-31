@@ -1899,6 +1899,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
 
         uris: dict[DatasetRef, DatasetRefURIs] = {}
 
+        refs = list(refs)
         records = self._get_stored_records_associated_with_refs(refs)
         records_keys = records.keys()
 

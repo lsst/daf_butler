@@ -515,6 +515,7 @@ class RemoteButler(Butler):  # numpydoc ignore=PR02
         if transfer not in ("auto", "copy"):
             raise ValueError("Only 'copy' and 'auto' transfer modes are supported.")
 
+        refs = list(refs)
         requested_ids = {ref.id for ref in refs}
         have_copied: dict[ResourcePath, ResourcePath] = {}
         artifact_map: dict[ResourcePath, ArtifactIndexInfo] = {}

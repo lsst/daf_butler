@@ -381,6 +381,7 @@ def retrieve_and_zip(
     ValueError
         Raised if there are no refs to retrieve.
     """
+    refs = list(refs)
     if not refs:
         raise ValueError("Requested Zip file with no contents.")
 

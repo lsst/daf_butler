@@ -373,7 +373,7 @@ class ButlerPutGetTests(TestCaseMixin):
                             # would work because it knows they are the same
                             # file).
                             transferred = butler.retrieveArtifacts(
-                                [ref], destination, preserve_path=preserve_path, transfer="copy"
+                                iter([ref]), destination, preserve_path=preserve_path, transfer="copy"
                             )
                             self.assertGreater(len(transferred), 0)
                             artifacts = list(ResourcePath.findFileResources([destination]))
@@ -1061,7 +1061,7 @@ class ButlerTests(ButlerPutGetTests):
 
         # Retrieve a Zip file.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
-            zip = butler.retrieve_artifacts_zip(refs, destination=tmpdir)
+            zip = butler.retrieve_artifacts_zip(iter(refs), destination=tmpdir)
 
             # Ingest will fail.
             with self.assertRaises(ConflictingDefinitionError):
@@ -2226,7 +2226,7 @@ class FileDatastoreButlerTests(ButlerTests):
         for ref, stored in many_stored.items():
             self.assertTrue(stored, f"Ref {ref} should be stored")
 
-        many_exists = butler._exists_many([ref1, ref2, ref3])
+        many_exists = butler._exists_many(ref for ref in (ref1, ref2, ref3))
         for ref, exists in many_exists.items():
             self.assertTrue(exists, f"Checking ref {ref} exists.")
             self.assertEqual(exists, DatasetExistence.VERIFIED, f"Ref {ref} should be stored")
@@ -2374,7 +2374,7 @@ class FileDatastoreButlerTests(ButlerTests):
             # Simulate execution butler setup by deleting the datastore
             # record but keeping the file around and trusting.
             butler._datastore.trustGetRequest = True
-            uris = butler.get_many_uris([ref2, ref3])
+            uris = butler.get_many_uris(iter([ref2, ref3]))
             uri2 = uris[ref2].primaryURI
             uri3 = uris[ref3].primaryURI
             self.assertTrue(uri2.exists())
