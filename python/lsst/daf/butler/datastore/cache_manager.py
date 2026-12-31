@@ -922,16 +922,22 @@ cached:
             return
 
         found = set()
-        for file in ResourcePath.findFileResources([self.cache_directory]):
-            assert isinstance(file, ResourcePath), "Unexpectedly did not get ResourcePath from iterator"
-
-            # Skip any that are found in an exempt part of the hierarchy
-            # since they should not be part of the registry.
-            if file.relative_to(self._temp_exempt_directory) is not None:
+        # Cached files are always directly in the cache directory, so the
+        # exempt directory below it does not have to be read.
+        try:
+            with os.scandir(self.cache_directory.ospath) as entries:
+                names = [entry.name for entry in entries if entry.is_file()]
+        except FileNotFoundError:
+            # The directory is made when the first file is added.
+            names = []
+        for name in names:
+            if name in self._cache_entries:
+                found.add(name)
                 continue
-
             try:
-                path_in_cache = self._register_cache_entry(file, can_exist=True)
+                path_in_cache = self._register_cache_entry(
+                    self.cache_directory.join(name, forceDirectory=False), can_exist=True
+                )
                 if path_in_cache:
                     found.add(path_in_cache)
             except InvalidCacheFilenameError:

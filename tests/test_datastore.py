@@ -1919,6 +1919,44 @@ cached:
         # Test that the cache directory is not marked temporary
         self.assertFalse(cache_manager.cache_directory.isTemporary)
 
+    def testScanCache(self) -> None:
+        """The registry of the cache follows the content of the directory."""
+        config_str = f"""
+cached:
+  root: '{self.root}/scanned'
+  default: true
+  cacheable:
+    metric9: false
+  expiry:
+    mode: datasets
+    threshold: 100
+        """
+        first = self._make_cache_manager(config_str)
+        second = self._make_cache_manager(config_str)
+        for n in range(3):
+            first.move_to_cache(self.files[n], self.refs[n])
+        second.scan_cache()
+        self.assertEqual(second.file_count, 3)
+        self.assertEqual(second.cache_size, first.cache_size)
+
+        # Files that are in use are not part of the registry.
+        with first.find_in_cache(self.refs[0], ".txt") as found:
+            assert found is not None
+            second.scan_cache()
+            self.assertEqual(second.file_count, 3)
+
+        first.remove_from_cache(self.refs[1])
+        second.scan_cache()
+        self.assertEqual(second.file_count, 2)
+        self.assertFalse(second.known_to_cache(self.refs[1]))
+
+        # Something else can clean up the whole directory.
+        shutil.rmtree(first.cache_directory.ospath)
+        second.scan_cache()
+        self.assertEqual(second.file_count, 0)
+        self.assertIsNotNone(second.move_to_cache(self.files[3], self.refs[3]))
+        self.assertTrue(second.known_to_cache(self.refs[3]))
+
     def testUnexpectedFilesInCacheDir(self) -> None:
         """Test for regression of a bug where extraneous files in a cache
         directory would cause all cache lookups to raise an exception.
