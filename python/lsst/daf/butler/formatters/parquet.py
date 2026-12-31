@@ -385,7 +385,25 @@ def arrow_to_numpy_dict(arrow_table: pa.Table) -> dict[str, np.ndarray]:
     for name in schema.names:
         t = schema.field(name).type
 
-        if arrow_table[name].null_count == 0:
+        if (
+            isinstance(t, pa.FixedSizeListType)
+            and not pa.types.is_nested(t.value_type)
+            and arrow_table[name].null_count == 0
+        ):
+            # Convert all the elements at once and not list by list.
+            elements = pa.chunked_array(
+                [chunk.flatten() for chunk in arrow_table[name].chunks], type=t.value_type
+            )
+            element_table = pa.table({name: elements})
+            col: Any = arrow_to_numpy_dict(element_table)[name]
+            shape = _multidim_shape_from_metadata(metadata, t.list_size, name)
+            col = col.reshape((len(arrow_table), *shape))
+            if not col.flags.writeable:
+                # This is a view of the memory of the Arrow table.
+                col = col.copy()
+            numpy_dict[name] = col
+            continue
+        elif arrow_table[name].null_count == 0:
             # Regular non-masked column
             col = arrow_table[name].to_numpy()
         else:
@@ -1537,10 +1555,19 @@ def _numpy_style_arrays_to_arrow_arrays(
         dt = dtype[name]
         val: Any
         if len(dt.shape) > 0:
-            if rowcount > 0:
-                val = np.split(np_style_arrays[name].ravel(), rowcount)
-            else:
-                val = []
+            arrow_type = schema.field(name).type
+            if arrow_type.list_size == 0:
+                # The number of rows does not follow from the elements.
+                arrow_arrays.append(pa.array([[]] * rowcount, type=arrow_type))
+                continue
+            column = np_style_arrays[name]
+            mask = np.ma.getmaskarray(column).ravel() if np.ma.isMaskedArray(column) else None
+            flat = np.asarray(column).ravel()
+            if not flat.dtype.isnative:
+                flat = flat.astype(flat.dtype.newbyteorder("="))
+            elements = pa.array(flat, type=arrow_type.value_type, mask=mask)
+            arrow_arrays.append(pa.FixedSizeListArray.from_arrays(elements, type=arrow_type))
+            continue
         else:
             val = np_style_arrays[name]
             if dt.type == np.datetime64 and np.datetime_data(dt)[0] == "D":

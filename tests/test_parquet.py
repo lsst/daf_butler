@@ -1018,6 +1018,20 @@ class ParquetFormatterArrowAstropyTestCase(unittest.TestCase):
         tab2 = self.butler.get(self.datasetType, dataId={})
         _checkAstropyTableEquality(tab1, tab2, has_bigendian=True)
 
+    def testAstropyTableMultidimMasked(self):
+        """Test that columns with arrays keep their masks."""
+        for dtype in ("f4", "i8", ">f8"):
+            with self.subTest(dtype=dtype):
+                values = np.arange(24, dtype=dtype).reshape((4, 2, 3))
+                tab1 = atable.Table({"index": np.arange(4)})
+                tab1["x"] = np.ma.masked_array(values, mask=(values % 5 == 1))
+                ref = self.butler.put(tab1, self.datasetType, dataId={})
+                tab2 = self.butler.get(ref)
+                self.assertEqual(tab2["x"].shape, (4, 2, 3))
+                np.testing.assert_array_equal(np.ma.getmaskarray(tab2["x"]), tab1["x"].mask)
+                np.testing.assert_array_equal(tab2["x"].compressed(), tab1["x"].compressed())
+                self.butler.pruneDatasets([ref], unstore=True, purge=True, disassociate=True)
+
     def testAstropyTableWithMetadata(self):
         tab1 = _makeSimpleAstropyTable(include_multidim=True)
 
@@ -1462,6 +1476,28 @@ class ParquetFormatterArrowNumpyTestCase(unittest.TestCase):
         self.assertNotEqual(schema2, schema)
 
     @unittest.skipUnless(pa is not None, "Cannot test arrow conversions without pyarrow.")
+    def testNumpyMultidimConversions(self):
+        """Test array columns with unusual shapes, and that the result can be
+        changed.
+        """
+        for shape in ((5, 0), (5, 1), (0, 3), (5, 2, 3)):
+            with self.subTest(shape=shape):
+                values = np.arange(np.prod(shape), dtype="f4").reshape(shape)
+                read = arrow_to_numpy_dict(numpy_dict_to_arrow({"index": np.arange(shape[0]), "x": values}))
+                np.testing.assert_array_equal(read["x"], values)
+                self.assertEqual(read["x"].dtype, values.dtype)
+                self.assertTrue(read["x"].flags.writeable)
+
+    def testNestedFixedSizeLists(self):
+        """Test reading lists of lists, which this package does not write."""
+        inner = pa.list_(pa.float64(), 2)
+        rows = [[[1.0, 2.0]], [[3.0, 4.0]]]
+        table = pa.table({"a": pa.array(rows, type=pa.list_(inner, 1))})
+        column = arrow_to_numpy_dict(table)["a"]
+        self.assertEqual(len(column), 2)
+        for value, row in zip(column, rows, strict=True):
+            np.testing.assert_array_equal(np.stack(value), row)
+
     def testNumpyDictConversions(self):
         tab1 = _makeSimpleNumpyTable(include_multidim=True)
 
