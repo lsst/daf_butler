@@ -237,6 +237,11 @@ class DirectQueryDriver(QueryDriver):
             )
         else:
             raw_page_size = self._raw_page_size
+        # A server-side cursor needs four or more round trips. It is not needed
+        # if the limit in the query keeps the result smaller than a page.
+        stream = (
+            result_spec.limit is None or bool(builder.postprocessing) or result_spec.limit > raw_page_size
+        )
         # Execute the query by initializing a _Cursor object that manages the
         # lifetime of the result.
         cursor = _Cursor(
@@ -245,6 +250,7 @@ class DirectQueryDriver(QueryDriver):
             postprocessing=builder.postprocessing,
             raw_page_size=raw_page_size,
             page_converter=self._create_result_page_converter(result_spec, builder.final_columns),
+            stream=stream,
         )
         # Since this function isn't a context manager and the caller could stop
         # iterating before we retrieve all the results, we have to track open
@@ -1531,6 +1537,9 @@ class _Cursor:
         postprocessing.
     page_converter : `ResultPageConverter`
         Object for converting raw SQL result rows into ResultPage instances.
+    stream : `bool`, optional
+        Whether to fetch the rows in pages with a server-side cursor, instead
+        of all at once.
     """
 
     def __init__(
@@ -1540,15 +1549,16 @@ class _Cursor:
         postprocessing: Postprocessing,
         raw_page_size: int,
         page_converter: ResultPageConverter,
+        stream: bool = True,
     ):
         self._raw_page_size = raw_page_size
         self._postprocessing = postprocessing
-        self._context = db.query(sql, execution_options=dict(yield_per=raw_page_size))
+        self._context = db.query(sql, execution_options=dict(yield_per=raw_page_size) if stream else {})
         self._page_converter = page_converter
         self._closed = False
         cursor = self._context.__enter__()
         try:
-            self._iterator = cursor.partitions()
+            self._iterator = cursor.partitions(raw_page_size)
         except BaseException:
             self.close(*sys.exc_info())
             raise

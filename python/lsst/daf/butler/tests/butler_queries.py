@@ -1530,6 +1530,20 @@ class ButlerQueryTests(ABC, TestCaseMixin):
             next(iterator)
         with self.assertRaisesRegex(RuntimeError, "Cannot continue query result iteration"):
             list(iterator)
+        # A server-side cursor is only used if there can be more than one page.
+        for limit in (1, 2, 3, None):
+            with self.subTest(limit=limit), butler.query() as query:
+                results = query.dimension_records("detector").order_by("detector").limit(limit)
+                expected = [1, 2, 3, 4][:limit]
+                if isinstance(query._driver, DirectQueryDriver):
+                    query._driver._raw_page_size = 2
+                    db = query._driver.db
+                    with unittest.mock.patch.object(db, "query", wraps=db.query) as db_query:
+                        self.assertEqual([record.id for record in results], expected)
+                    options = db_query.call_args.kwargs.get("execution_options") or {}
+                    self.assertEqual("yield_per" in options, limit is None or limit > 2)
+                else:
+                    self.assertEqual([record.id for record in results], expected)
 
     def test_column_expressions(self) -> None:
         """Test queries with a wide variant of column expressions."""
