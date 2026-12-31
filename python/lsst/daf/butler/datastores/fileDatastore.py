@@ -2847,11 +2847,12 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
         # Record each time we have done a "direct" transfer.
         direct_transfers = []
 
-        # Location in this datastore for each zip file with an absolute URI.
-        zip_locations: dict[ResourcePath, Location] = {}
+        # New locations of artifacts with absolute URIs.
+        new_locations: dict[ResourcePath, Location] = {}
 
-        # Keep track of all the file transfers that are required.
-        from_to: list[tuple[ResourcePath, ResourcePath]] = []
+        # Keep track of all the file transfers that are required. Several
+        # datasets can share an artifact, which must be transferred only once.
+        from_to: dict[ResourcePath, ResourcePath] = {}
 
         # Now can transfer the artifacts
         log.verbose("Transferring artifacts")
@@ -2886,6 +2887,9 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                     # (which is how execution butler currently runs)
                     pass
                 else:
+                    # The members of a zip file differ only in the fragment.
+                    fragment = source_location.uri.fragment
+                    source_uri = source_location.uri.replace(fragment="")
                     if target_location.pathInStore.isabs():
                         # Just because we can see the artifact when running
                         # the transfer doesn't mean it will be generally
@@ -2899,30 +2903,28 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                             # The user is explicitly requesting a transfer
                             # even for an absolute URI. This requires us to
                             # calculate the target path.
-                            template_ref = ref
-                            if info.component:
-                                template_ref = ref.makeComponentRef(info.component)
-                            fragment = source_location.uri.fragment
-                            if fragment.startswith("zip-path="):
-                                # The members have to stay in one file, with
-                                # the name that an ingest here would give it.
-                                zip_uri = source_location.uri.replace(fragment="")
-                                if zip_uri not in zip_locations:
-                                    index = ZipIndex.from_zip_file(zip_uri)
-                                    zip_locations[zip_uri] = self.locationFactory.fromPath(
+                            if source_uri not in new_locations:
+                                if fragment.startswith("zip-path="):
+                                    # Use the name that an ingest here would
+                                    # give it.
+                                    index = ZipIndex.from_zip_file(source_uri)
+                                    new_locations[source_uri] = self.locationFactory.fromPath(
                                         index.calculate_zip_file_path_in_store()
                                     )
-                                target_location = zip_locations[zip_uri]
-                                info = info.update(path=f"{target_location.pathInStore.path}#{fragment}")
-                            else:
-                                target_location = self._calculate_ingested_datastore_name(
-                                    source_location.uri,
-                                    template_ref,
-                                )
-                                info = info.update(path=target_location.pathInStore.path)
+                                else:
+                                    template_ref = ref
+                                    if info.component:
+                                        template_ref = ref.makeComponentRef(info.component)
+                                    new_locations[source_uri] = self._calculate_ingested_datastore_name(
+                                        source_uri,
+                                        template_ref,
+                                    )
+                            target_location = new_locations[source_uri]
+                            new_path = target_location.pathInStore.path
+                            info = info.update(path=f"{new_path}#{fragment}" if fragment else new_path)
 
                     # Need to transfer it to the new location.
-                    from_to.append((source_location.uri, target_location.uri))
+                    from_to[source_uri] = target_location.uri.replace(fragment="")
 
                 artifacts.append((ref, info))
 
@@ -2939,7 +2941,7 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             with time_this(log, msg="Transferring datasets into datastore", level=VERBOSE):
                 ResourcePath.mtransfer(
                     transfer,
-                    from_to,
+                    from_to.items(),
                     overwrite=True,
                     transaction=self._transaction,
                 )
@@ -3113,6 +3115,10 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             # mypy needs the second test
             raise FileNotFoundError(f"Export location {directory} does not exist")
 
+        # Paths of the artifacts that have been exported. Several datasets can
+        # share an artifact.
+        exported: dict[ResourcePath, str] = {}
+
         progress = Progress("lsst.daf.butler.datastores.FileDatastore.export", level=logging.DEBUG)
         for ref in progress.wrap(refs, "Exporting dataset files"):
             fileLocations = self._get_dataset_locations_info(ref)
@@ -3122,6 +3128,17 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
             if len(fileLocations) > 1:
                 raise NotImplementedError(f"Can not export disassembled datasets such as {ref}")
             location, storedFileInfo = fileLocations[0]
+
+            if location.uri.fragment.startswith("zip-path=") and not (
+                transfer == "direct" or (transfer is None and location.pathInStore.isabs())
+            ):
+                # An import gives each dataset a file of its own, so the
+                # member would be lost.
+                raise NotImplementedError(
+                    f"Can not export dataset {ref} in the zip file {location.uri}. Export it with "
+                    "transfer='direct', or copy it with Butler.retrieve_artifacts_zip and Butler.ingest_zip "
+                    "or with Butler.transfer_from."
+                )
 
             pathInStore = location.pathInStore.path
             if transfer is None:
@@ -3144,13 +3161,17 @@ class FileDatastore(GenericBaseDatastore[StoredFileInfo]):
                 # 2. Allocate a new name in the local datastore and transfer
                 #    it.
                 # For now go with option 2
-                if location.pathInStore.isabs():
+                if storeUri in exported:
+                    pathInStore = exported[storeUri]
+                elif location.pathInStore.isabs():
                     template = self.templates.getTemplate(ref)
                     newURI = ResourcePath(template.format(ref), forceAbsolute=False, forceDirectory=False)
                     pathInStore = str(newURI.updatedExtension(location.pathInStore.getExtension()))
 
-                exportUri = directoryUri.join(pathInStore)
-                exportUri.transfer_from(storeUri, transfer=transfer)
+                if storeUri not in exported:
+                    exportUri = directoryUri.join(pathInStore)
+                    exportUri.transfer_from(storeUri, transfer=transfer)
+                    exported[storeUri] = pathInStore
 
             yield FileDataset(refs=[ref], path=pathInStore, formatter=storedFileInfo.formatter)
 

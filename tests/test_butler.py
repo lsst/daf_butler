@@ -29,6 +29,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -3316,6 +3317,59 @@ class PosixDatastoreTransfers(DatastoreTransfers, unittest.TestCase):
         )
         self.assertEqual(self.target_butler.get(ref), 123)
         self.assertEqual(self.source_butler.getURI(ref), self.target_butler.getURI(ref))
+
+    def testSharedArtifacts(self) -> None:
+        """Test transfer and export of datasets that share an artifact."""
+        self.create_butlers()
+        source, target = self.source_butler, self.target_butler
+        visits = (1, 2, 3)
+        shared = {"instrument": "Cam", "physical_filter": "r1", "day_obs": 20260101}
+        source.registry.insertDimensionData("instrument", {"name": "Cam"})
+        source.registry.insertDimensionData(
+            "physical_filter", {"instrument": "Cam", "name": "r1", "band": "r"}
+        )
+        source.registry.insertDimensionData("day_obs", {"instrument": "Cam", "id": 20260101})
+        source.registry.insertDimensionData("visit", *[dict(shared, id=i, name=str(i)) for i in visits])
+        dataset_type = DatasetType(
+            "shared", ["instrument", "visit"], "StructuredDataDictYaml", universe=source.dimensions
+        )
+        source.registry.registerDatasetType(dataset_type)
+        data_ids = [source.registry.expandDataId(instrument="Cam", visit=i) for i in visits]
+        for ingest, transfer in itertools.product(("copy", "direct", "zip", "direct zip"), ("copy", "auto")):
+            run = f"{ingest}/{transfer}".replace(" ", "_")
+            source.collections.register(run)
+            with self.subTest(run=run), safeTestTempDir(TESTDIR) as root:
+                if "zip" in ingest:
+                    refs = [source.put({"id": i}, dataset_type, data_ids[i - 1], run=run) for i in visits]
+                    zip_file = source.retrieve_artifacts_zip(refs, root)
+                    source.pruneDatasets(refs, purge=True, unstore=True)
+                    source.ingest_zip(zip_file, transfer="direct" if ingest == "direct zip" else "copy")
+                    expected = [{"id": i} for i in visits]
+                else:
+                    path = ResourcePath(root, forceDirectory=True).join("shared.yaml")
+                    path.write(b"id: 0")
+                    refs = [DatasetRef(dataset_type, data_id, run=run) for data_id in data_ids]
+                    source.ingest(FileDataset(path, refs), transfer=ingest)
+                    expected = [{"id": 0}] * len(refs)
+
+                target.transfer_from(
+                    source, refs, transfer=transfer, register_dataset_types=True, transfer_dimensions=True
+                )
+                self.assertEqual([target.get(ref) for ref in refs], expected)
+                self.assertEqual(len({target.getURI(ref).replace(fragment="") for ref in refs}), 1)
+
+                if "zip" in ingest:
+                    # An import could not find the members.
+                    with (
+                        self.assertRaisesRegex(NotImplementedError, "zip file"),
+                        source.export(directory=root, format="yaml", transfer="copy") as export,
+                    ):
+                        export.saveDatasets(refs)
+                    with source.export(directory=root, format="yaml", transfer="direct") as export:
+                        export.saveDatasets(refs)
+                else:
+                    with source.export(directory=root, format="yaml", transfer="copy") as export:
+                        export.saveDatasets(refs)
 
     def testAbsoluteURITransferDirect(self) -> None:
         """Test transfer using an absolute URI."""
