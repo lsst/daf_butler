@@ -29,6 +29,7 @@
 
 import os.path
 import unittest
+import unittest.mock
 import uuid
 
 from lsst.daf.butler import (
@@ -93,6 +94,23 @@ class TestFileTemplates(unittest.TestCase):
         fileTmpl = FileTemplate(template)
         path = fileTmpl.format(ref)
         self.assertEqual(path, answer)
+
+    def testValidatedOnce(self):
+        """Test that a template is checked once for each dataset type, unless
+        the check fails.
+        """
+        template = FileTemplate("{run}/{datasetType}/{instrument}/{group}/{visit:05d}")
+        with unittest.mock.patch.object(template, "_validate", wraps=template._validate) as validate:
+            for name, n_calls in (("calexp", 1), ("calexp", 1), ("pvi", 2), ("calexp", 2)):
+                template.validateTemplate(self.makeDatasetRef(name))
+                self.assertEqual(validate.call_count, n_calls)
+            template.validateTemplate(self.makeDatasetRef("calexp").datasetType)
+            self.assertEqual(validate.call_count, 2)
+            bad_ref = self.makeDatasetRef("calexp", dataId={"instrument": "dummy", "detector": 1})
+            for n_calls in (3, 4):
+                with self.assertRaises(FileTemplateValidationError):
+                    template.validateTemplate(bad_ref)
+                self.assertEqual(validate.call_count, n_calls)
 
     def testBasic(self):
         tmplstr = "{run}/{datasetType}/{visit:05d}/{physical_filter}"

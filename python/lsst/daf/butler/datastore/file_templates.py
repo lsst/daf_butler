@@ -41,12 +41,12 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 from .._config import Config
 from .._config_support import LookupKey, processLookupConfigs
 from .._dataset_ref import DatasetId, DatasetRef
+from .._dataset_type import DatasetType
 from .._exceptions import ValidationError
 from .._storage_class import StorageClass
 from ..dimensions import DataCoordinate, DimensionGroup
 
 if TYPE_CHECKING:
-    from .._dataset_type import DatasetType
     from ..dimensions import DimensionRecord, DimensionUniverse
 
 log = logging.getLogger(__name__)
@@ -383,6 +383,7 @@ class FileTemplate:
                 f"Template ('{template}') does not contain any format specifiers"
             )
         self.template = template
+        self._validated: set[DatasetType] = set()
 
         # Do basic validation without access to dimensions
         self.validateTemplate(None)
@@ -734,6 +735,30 @@ class FileTemplate:
         If the supplied entity includes a `DimensionGroup` then it will be
         used to compare the available dimensions with those specified in the
         template.
+
+        The result only depends on the dataset type, so each dataset type is
+        only checked once.
+        """
+        dataset_type = entity.datasetType if isinstance(entity, DatasetRef) else entity
+        if not isinstance(dataset_type, DatasetType):
+            self._validate(entity)
+        elif dataset_type not in self._validated:
+            self._validate(entity)
+            self._validated.add(dataset_type)
+
+    def _validate(self, entity: DatasetRef | DatasetType | StorageClass | None) -> None:
+        """Compare the template against supplied entity that wants to use it.
+
+        Parameters
+        ----------
+        entity : `DatasetType`, `DatasetRef`, or `StorageClass`
+            Entity to compare against template. If `None` is given only
+            very basic validation of templates will be performed.
+
+        Raises
+        ------
+        FileTemplateValidationError
+            Raised if the template is inconsistent with the supplied entity.
         """
         # A universe can be used to filter out alternates that are
         # not known.

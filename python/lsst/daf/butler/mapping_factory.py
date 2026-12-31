@@ -125,7 +125,9 @@ class MappingFactory:
                 except KeyError:
                     pass
                 else:
-                    return key, get_class_of(entry["type"]), entry["kwargs"]
+                    # Remember the class, so that a name is only imported once.
+                    cls = entry["type"] = get_class_of(entry["type"])
+                    return key, cls, entry["kwargs"]
 
         # Convert list to a string for error reporting
         msg = ", ".join(str(k) for k in attempts)
